@@ -15,6 +15,7 @@ const documentSchema = new mongoose.Schema(
   {
     ownerGuestId: { type: String, required: true, index: true },
     originalName: { type: String, required: true, maxlength: 200 },
+    kind: { type: String, enum: ['pdf', 'image'], default: 'pdf' },
     mimeType: { type: String, default: 'application/pdf' },
     sizeBytes: { type: Number, required: true },
     storageKey: { type: String, required: true },

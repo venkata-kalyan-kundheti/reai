@@ -50,7 +50,10 @@ const envSchema = z.object({
   VISION_API_KEY: z.preprocess(emptyToUndef, z.string().optional()),
   VISION_MODEL: z.preprocess(emptyToUndef, z.string().optional()),
   MAX_VISION_PAGES: num(30),
-  VISION_RENDER_SCALE: num(1.6),         // page raster scale sent to the vision model
+  VISION_RENDER_SCALE: num(1.6),
+  VISION_THINKING_BUDGET: num(1024),      // reasoning tokens for box accuracy (0 = off, -1 = model decides)
+  VISION_REFINE: z.preprocess((v) => (v === undefined || v === '' ? true : !['0', 'false', 'off'].includes(String(v).toLowerCase())), z.boolean()), // snap boxes to real pixels
+  VISION_DENSE_RETRY: z.preprocess((v) => (v === undefined || v === '' ? true : !['0', 'false', 'off'].includes(String(v).toLowerCase())), z.boolean()), // re-read dense images in 4 tiles         // page raster scale sent to the vision model
 
   SOFFICE_PATH: str('soffice'),
 }).refine(

@@ -537,3 +537,34 @@ renders them with `@napi-rs/canvas`, asks the vision model for the labelled part
 `image_region` chunks (`r_<page>_<n>`) that behave exactly like text chunks (hover, click, highlight).
 Steps of a flow that cite regions get a **Play** walkthrough in the AI panel. Set `VISION_PROVIDER=gemini` to use the
 real model; `mock` uses a text-label heuristic for demos.
+
+## 18. Image uploads (screenshots, workflows, whiteboard photos)
+
+PNG, JPG, WebP and GIF (first frame) can be uploaded like a PDF. An image becomes a **one-page document** (`Document.kind = 'image'`),
+so highlighting, linking, generation, Ask and the Play walkthrough reuse the same normalized 0-1 coordinates.
+
+Pipeline (`server/src/services/ingest/imagePipeline.js`):
+1. **Validate by content** (`utils/fileType.js`): magic bytes, header-only size check (rejects > 50 megapixels and < 32 px). HEIC/AVIF/SVG get a specific "export it as PNG/JPG" message.
+2. **Normalise** (`imagePrep.js`): EXIF rotation applied, transparency flattened onto white, longest side capped at 2000 px, re-encoded (PNG for screenshots/diagrams, JPEG for photos). Only this copy is kept: it is what the user sees *and* what the model sees.
+3. **Read** (`vision/geminiProvider.js#analyzeImage`): one call returns text blocks (reading order) and diagram parts. Very tall/wide images are read in up to 5 overlapping slices and merged (`imageTiles.js`).
+4. **Store**: text blocks become `c_1_n` chunks, diagram parts become `r_1_n` chunks (with step order from arrows, and a `low` confidence flag the UI draws dashed).
+
+Quality helpers shared with PDFs (`vision/regions.js`): step order derived from arrows when the model gave no numbers; boxes whose label text sits outside them are moved onto the text layer's position (PDF only).
+
+Viewer: `client/src/components/pdf/ImageViewer.jsx` (same overlay layers; draw-a-box replaces text selection). While a part is active the rest of the image dims.
+`VISION_PROVIDER=mock` finds filled shapes by colour for demos; it cannot read text.
+
+## 19. Box accuracy
+
+| Problem | Fix | Where |
+|---|---|---|
+| PDF text highlights sat on the wrong band of each line (box ran from the baseline up a full em) | Box now spans the font's real descent to ascent line (pdf.js `styles[font]`). Measured against the rendered pixels: typical overlap 0.54 -> 0.91 | `ingest/normalizeRect.js` |
+| Vision-model boxes are a few % off (loose, shifted) | **Ink snapping**: look at the real pixels around each box and move it onto the shape (solid = ink + enclosed holes, arrows eroded away so touching boxes separate) or text (union of ink components). Only accepted when it clearly is the same object (IoU >= 0.3, similar size), otherwise the model's box is kept | `vision/refine.js` (used by `imagePipeline.js` and `visionPass.js`) |
+| Model was told to skip reasoning (`thinkingBudget: 0`), which hurts spatial output | Vision calls use `VISION_THINKING_BUDGET` (default 1024) and `MEDIA_RESOLUTION_HIGH`; unsupported options are dropped automatically | `vision/geminiProvider.js`, `llm/geminiProvider.js` |
+| Vague box definition | Prompt states the coordinate system and "tightly enclose the whole object incl. its outline" | `vision/geminiProvider.js` |
+| Dense images / small text | If the first pass found many parts or many unsure ones, the image is re-read as a 2x2 grid of overlapping tiles | `ingest/imagePipeline.js` |
+
+**Measured on synthetic diagrams with known ground truth** (`vision/refine.test.js`): model boxes 15% off -> median overlap with the true shape 0.75 -> 0.93; 25% off: 0.62 -> 0.93.
+
+**See it on your own files:** `npm run vision:debug -- "C:\path\to\file.png"` (or a PDF, optionally `--page 3`) writes `server/debug/<name>.png`
+with the model's raw boxes (red dashed) and the corrected boxes (green), plus a JSON report. Use `--no-refine` to see only the model's boxes.

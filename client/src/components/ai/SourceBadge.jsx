@@ -9,12 +9,23 @@ export function SourceBadge({ chunkId }) {
   const { scrollToChunk } = useScrollSync();
 
   const chunk = chunkMap.get(chunkId);
-  const label = chunk ? `p.${chunk.page} #${chunk.chunkId.split('_')[2] || 0}` : chunkId;
+  const isRegion = chunk?.type === 'image_region';
+
+  let label = chunkId;
+  if (chunk) {
+    if (isRegion) {
+      const partName = chunk.label || chunk.text.split(':')[0] || 'Part';
+      label = `📍 ${partName.slice(0, 26)}`;
+    } else {
+      label = `p.${chunk.page} #${chunk.chunkId.split('_')[2] || 0}`;
+    }
+  }
+
   const isPinned = pinnedSourceId === chunkId;
 
   return (
     <span
-      className={`source-badge ${isPinned ? 'pinned' : ''}`}
+      className={`source-badge ${isPinned ? 'pinned' : ''} ${isRegion ? 'region-badge' : ''}`}
       onClick={(e) => {
         e.stopPropagation();
         setPinnedSourceId(chunkId);
@@ -31,7 +42,7 @@ export function SourceBadge({ chunkId }) {
       onMouseLeave={() => {
         setPreviewSource(null);
       }}
-      title="Click to jump to citation in PDF"
+      title={isRegion ? `Jump to diagram part: ${chunk.label || chunk.text}` : 'Click to jump to citation in document'}
     >
       {label}
     </span>

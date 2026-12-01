@@ -19,6 +19,12 @@ async function bootstrap() {
     }
   );
 
+  const stuckDocs = await Document.updateMany(
+    { status: { $in: ['uploaded', 'parsing'] } },
+    { status: 'failed', errorCode: 'INTERRUPTED', errorMessage: 'Processing was interrupted by a server restart. Please upload the file again.' }
+  );
+  if (stuckDocs.modifiedCount) logger.warn({ count: stuckDocs.modifiedCount }, 'Marked interrupted uploads as failed');
+
   await Document.updateMany(
     { visionStatus: { $in: ['pending', 'running'] } },
     { visionStatus: 'failed', visionNote: 'Diagram analysis was interrupted by a server restart.' }

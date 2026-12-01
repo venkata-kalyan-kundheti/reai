@@ -284,9 +284,11 @@ body {
   box-shadow: 0 0 10px rgba(250, 204, 21, 0.4);
 }
 
-.highlight-box.hovered {
+.highlight-box.hovered,
+.highlight-box.hovered-direct {
   background-color: var(--highlight-hover-bg);
   border: 2px solid var(--highlight-hover-border);
+  box-shadow: 0 0 12px rgba(56, 189, 248, 0.4);
 }
 
 .highlight-box.low-confidence {
@@ -558,9 +560,148 @@ body {
 .walk-bar-active { border-style: solid; background: var(--accent-glow); }
 .walk-title { font-weight: 600; color: var(--accent-primary); }
 
-/* image-region highlights look different from text highlights */
-.highlight-box.region { border-radius: 6px; box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.55), 0 0 18px rgba(56, 189, 248, 0.45); }
+/* image-region highlights look different from text highlights: rich spotlight with rounded glowing contours */
+.highlight-box.region {
+  border-radius: 8px;
+  border: 2px solid #38bdf8;
+  background-color: rgba(56, 189, 248, 0.12);
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.4), 0 0 20px rgba(56, 189, 248, 0.35), inset 0 0 10px rgba(56, 189, 248, 0.12);
+  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.highlight-box.region.active {
+  border-color: #facc15;
+  background-color: rgba(250, 204, 21, 0.16);
+  box-shadow: 0 0 0 3px rgba(250, 204, 21, 0.6), 0 0 25px rgba(250, 204, 21, 0.5), inset 0 0 15px rgba(250, 204, 21, 0.2);
+}
+
+.highlight-box.region.hovered,
+.highlight-box.region.hovered-direct {
+  border-color: #38bdf8;
+  background-color: rgba(56, 189, 248, 0.2);
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.7), 0 0 25px rgba(56, 189, 248, 0.6), inset 0 0 15px rgba(56, 189, 248, 0.25);
+  z-index: 8;
+}
+
+.highlight-box.region.pinned {
+  border-color: #a855f7;
+  background-color: rgba(168, 85, 247, 0.22);
+  box-shadow: 0 0 0 3px rgba(168, 85, 247, 0.7), 0 0 25px rgba(168, 85, 247, 0.6), inset 0 0 15px rgba(168, 85, 247, 0.25);
+  z-index: 9;
+}
+
+/* Floating label pill attached to the region */
+.region-tag-pill {
+  position: absolute;
+  top: -26px;
+  left: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.94);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(56, 189, 248, 0.6);
+  color: #f8fafc;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
+  z-index: 10;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  animation: tagFadeIn 0.15s ease-out;
+}
+
+@keyframes tagFadeIn {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.region-tag-icon {
+  font-size: 10px;
+  color: var(--accent-primary);
+}
+
+.region-tag-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Distinctive region badge in AI explanations */
+.source-badge.region-badge {
+  background: rgba(56, 189, 248, 0.15);
+  border-color: rgba(56, 189, 248, 0.5);
+  color: #38bdf8;
+  font-weight: 600;
+  font-size: 0.78rem;
+  padding: 2px 8px;
+  border-radius: 12px;
+}
+.source-badge.region-badge:hover {
+  background: rgba(56, 189, 248, 0.28);
+  border-color: #38bdf8;
+  box-shadow: 0 0 10px rgba(56, 189, 248, 0.4);
+}
+
 .highlight-box.walk-visited { background: rgba(56, 189, 248, 0.10); box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.35); }
 .highlight-box.walk-current { animation: walkPulse 1.2s ease-in-out infinite; }
 @keyframes walkPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.65; } }
-.chunk-hit-box.region:hover { outline: 2px dashed var(--accent-primary); outline-offset: 1px; }
+.chunk-hit-box.region { border-radius: 6px; }
+.chunk-hit-box.region:hover { outline: 2px solid var(--accent-primary); outline-offset: 1px; background: rgba(56, 189, 248, 0.12); }
+
+/* ---------- uploaded images ---------- */
+.image-page { overflow: hidden; }
+.image-page .highlight-layer { overflow: visible; }
+/* the rest of the page dims while diagram parts are active, so the eye goes straight to them */
+.dim-mask { position: absolute; inset: 0; background: rgba(2, 6, 23, 0.5); transition: opacity 0.15s ease; pointer-events: none; }
+
+
+/* ---------- SVG Polygon & Path Highlights ---------- */
+.highlight-svg-layer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  z-index: 5;
+  overflow: visible;
+}
+
+.svg-region-glow {
+  filter: url(#region-glow);
+}
+
+/* Animated flowing dashes on highlighted arrows */
+@keyframes flowPulse {
+  from { stroke-dashoffset: 18; }
+  to { stroke-dashoffset: 0; }
+}
+
+.arrow-flow-pulse {
+  animation: flowPulse 0.8s linear infinite;
+}
+
+/* Cascade (connected-path) highlights: subtle cyan glow */
+.highlight-box.cascade {
+  border: 1.5px solid #06b6d4;
+  background-color: rgba(6, 182, 212, 0.08);
+  box-shadow: 0 0 0 1px rgba(6, 182, 212, 0.3), 0 0 12px rgba(6, 182, 212, 0.2);
+  border-radius: 6px;
+}
+
+/* SVG polygon hit areas */
+.chunk-hit-svg {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 3;
+}
+
+.chunk-hit-svg polygon:hover {
+  fill: rgba(56, 189, 248, 0.12);
+  stroke: var(--accent-primary);
+  stroke-width: 2;
+}

@@ -3,10 +3,38 @@ import { buildSourceToSegmentIndex } from '../lib/segmentIndex.js';
 
 const IDLE_STREAM = { status: 'idle', progress: null, notice: null, error: null };
 
+const normalizeLabel = (t) => String(t || '').toLowerCase().replace(/\s+/g, ' ').trim();
+
+function buildFlowGraph(chunks) {
+  const byLabel = new Map();
+  chunks.filter(c => c.type === 'image_region').forEach(c => {
+    if (c.label) byLabel.set(normalizeLabel(c.label), c.chunkId);
+  });
+
+  const downstream = new Map();
+  const upstream = new Map();
+
+  chunks.filter(c => c.regionNext?.length).forEach(c => {
+    const targets = c.regionNext
+      .map(label => byLabel.get(normalizeLabel(label)))
+      .filter(Boolean);
+    if (targets.length) {
+      downstream.set(c.chunkId, targets);
+      targets.forEach(t => {
+        if (!upstream.has(t)) upstream.set(t, []);
+        upstream.get(t).push(c.chunkId);
+      });
+    }
+  });
+
+  return { downstream, upstream };
+}
+
 export const useDocStore = create((set, get) => ({
   document: null,
   chunks: [],
   chunkMap: new Map(),
+  flowGraph: { downstream: new Map(), upstream: new Map() },
   generation: null,
   segments: [],
   followups: [],
@@ -20,7 +48,8 @@ export const useDocStore = create((set, get) => ({
   setChunks: (chunks) => {
     const chunkMap = new Map();
     for (const c of chunks) chunkMap.set(c.chunkId, c);
-    set({ chunks, chunkMap });
+    const flowGraph = buildFlowGraph(chunks);
+    set({ chunks, chunkMap, flowGraph });
   },
 
   setGeneration: (generation) => {
@@ -70,6 +99,7 @@ export const useDocStore = create((set, get) => ({
       document: null,
       chunks: [],
       chunkMap: new Map(),
+      flowGraph: { downstream: new Map(), upstream: new Map() },
       generation: null,
       segments: [],
       followups: [],

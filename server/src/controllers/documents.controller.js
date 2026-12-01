@@ -9,6 +9,9 @@ import { sha256File } from '../utils/hash.js';
 import { env } from '../config/env.js';
 import { saveUpload, resolveStoragePath, deleteDocumentCascade } from '../services/storage/index.js';
 import { runPipeline } from '../services/ingest/pipeline.js';
+import { runImagePipeline } from '../services/ingest/imagePipeline.js';
+import { validateImageHeader } from '../services/ingest/imagePrep.js';
+import { detectFileType, IMAGE_TYPES, UNSUPPORTED_HELP } from '../utils/fileType.js';
 
 export async function createDocument(req, res) {
   if (!req.file) {
@@ -19,14 +22,31 @@ export async function createDocument(req, res) {
   let newDoc = null;
 
   try {
+    // Identify the file by its content, never by its name or the browser-supplied type.
     const handle = await fsPromises.open(tempPath, 'r');
-    const buf = Buffer.alloc(5);
-    await handle.read(buf, 0, 5, 0);
+    const head = Buffer.alloc(4096);
+    const { bytesRead } = await handle.read(head, 0, head.length, 0);
     await handle.close();
+    const fileType = detectFileType(head.subarray(0, bytesRead));
 
-    if (buf.toString('utf-8') !== '%PDF-') {
+    const isImage = IMAGE_TYPES.has(fileType);
+    if (fileType !== 'pdf' && !isImage) {
       await fsPromises.unlink(tempPath).catch(() => {});
-      throw new HttpError(415, 'NOT_A_PDF', 'This file is not a valid PDF');
+      throw new HttpError(
+        415,
+        UNSUPPORTED_HELP[fileType] ? 'UNSUPPORTED_IMAGE' : 'UNSUPPORTED_TYPE',
+        UNSUPPORTED_HELP[fileType] || 'This file is not a valid PDF or image (PNG, JPG, WebP, GIF).'
+      );
+    }
+
+    let imageInfo = null;
+    if (isImage) {
+      try {
+        imageInfo = validateImageHeader(await fsPromises.readFile(tempPath));
+      } catch (err) {
+        await fsPromises.unlink(tempPath).catch(() => {});
+        throw err;
+      }
     }
 
     const fileHash = await sha256File(tempPath);
@@ -48,7 +68,8 @@ export async function createDocument(req, res) {
     newDoc = await Document.create({
       ownerGuestId: req.guestId,
       originalName,
-      mimeType: 'application/pdf',
+      kind: isImage ? 'image' : 'pdf',
+      mimeType: isImage ? `image/${fileType === 'jpeg' ? 'jpeg' : fileType}` : 'application/pdf',
       sizeBytes: req.file.size,
       storageKey: 'pending',
       fileHash,
@@ -56,12 +77,12 @@ export async function createDocument(req, res) {
       expiresAt,
     });
 
-    const storageKey = await saveUpload(tempPath, newDoc._id);
+    const storageKey = await saveUpload(tempPath, newDoc._id, isImage ? `original.${imageInfo.type}` : 'original.pdf');
     newDoc.storageKey = storageKey;
     await newDoc.save();
 
     setImmediate(() => {
-      runPipeline(newDoc._id);
+      (isImage ? runImagePipeline : runPipeline)(newDoc._id);
     });
 
     return res.status(202).json({ document: newDoc, reused: false });
@@ -127,7 +148,7 @@ export async function getFile(req, res) {
     throw new HttpError(404, 'FILE_NOT_FOUND', 'Document file is missing from storage');
   }
 
-  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Type', document.mimeType || 'application/pdf');
   res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
   res.setHeader('Accept-Ranges', 'bytes');
   res.setHeader(

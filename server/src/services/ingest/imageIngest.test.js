@@ -1,0 +1,213 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createCanvas } from '@napi-rs/canvas';
+import { env } from '../../config/env.js';
+import { normalizeImage, validateImageHeader, MAX_SIDE } from './imagePrep.js';
+import { planTiles, mapRectFromTile, mergeTileResults } from './imageTiles.js';
+import { assignFlowOrder, snapRegionsToText, normalizeRegions } from '../vision/regions.js';
+import { analyzeImage as mockAnalyze } from '../vision/mockProvider.js';
+import { analyzeWholeImage } from './imagePipeline.js';
+import { detectFileType } from '../../utils/fileType.js';
+
+const fx = (n) => fs.readFileSync(path.resolve(import.meta.dirname, '../../../test/fixtures', n));
+
+/** A flowchart-like picture: 3 coloured boxes joined by arrows on a white background. */
+function flowchartPng(w = 800, h = 400) {
+  const c = createCanvas(w, h);
+  const g = c.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, w, h);
+  const box = (x, y, color) => { g.fillStyle = color; g.fillRect(x, y, 160, 80); g.strokeStyle = '#000'; g.lineWidth = 3; g.strokeRect(x, y, 160, 80); };
+  box(60, 160, '#add8e6'); box(320, 160, '#90ee90'); box(580, 160, '#f0e68c');
+  g.beginPath(); g.moveTo(220, 200); g.lineTo(320, 200); g.moveTo(480, 200); g.lineTo(580, 200); g.stroke();
+  return c.toBuffer('image/png');
+}
+
+describe('image normalisation', () => {
+  it('applies EXIF rotation (landscape stored, portrait shown)', async () => {
+    const out = await normalizeImage(fx('exif6.jpg'));
+    expect(out.width).toBe(200);
+    expect(out.height).toBe(400);
+    expect(out.mimeType).toBe('image/jpeg');
+    expect(detectFileType(out.buffer)).toBe('jpeg');
+  });
+
+  it('flattens transparency onto white and keeps screenshots as PNG', async () => {
+    const c = createCanvas(100, 60); // fully transparent
+    const out = await normalizeImage(c.toBuffer('image/png'));
+    expect(out.mimeType).toBe('image/png');
+    const { loadImage } = await import('@napi-rs/canvas');
+    const img = await loadImage(out.buffer);
+    const cc = createCanvas(img.width, img.height); const g = cc.getContext('2d'); g.drawImage(img, 0, 0);
+    const px = g.getImageData(5, 5, 1, 1).data;
+    expect([px[0], px[1], px[2], px[3]]).toEqual([255, 255, 255, 255]);
+  });
+
+  it('downscales big images to the maximum side', async () => {
+    const big = createCanvas(4200, 1000).toBuffer('image/png');
+    const out = await normalizeImage(big);
+    expect(out.width).toBe(MAX_SIDE);
+    expect(out.height).toBe(Math.round((1000 * MAX_SIDE) / 4200));
+  });
+
+  it('rejects tiny images and absurd pixel counts before decoding', () => {
+    const header = (w, h) => {
+      const b = Buffer.concat([Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex'), Buffer.alloc(20)]);
+      b.writeUInt32BE(w, 16);
+      b.writeUInt32BE(h, 20);
+      return b;
+    };
+    expect(() => validateImageHeader(header(10, 10))).toThrow(/too small/i);
+    expect(() => validateImageHeader(header(20000, 20000))).toThrow(/too many pixels/i);
+    expect(validateImageHeader(header(800, 600))).toMatchObject({ type: 'png', width: 800, height: 600 });
+  });
+});
+
+describe('tiling', () => {
+  it('uses one tile for normal images and overlapping tiles for very tall ones', () => {
+    expect(planTiles(1200, 800)).toHaveLength(1);
+    const tiles = planTiles(500, 2000);
+    expect(tiles.length).toBeGreaterThan(1);
+    expect(tiles.length).toBeLessThanOrEqual(5);
+    expect(tiles[0].y).toBe(0);
+    const last = tiles.at(-1);
+    expect(last.y + last.h).toBeCloseTo(1, 5);
+    for (let i = 1; i < tiles.length; i++) expect(tiles[i].y).toBeLessThan(tiles[i - 1].y + tiles[i - 1].h); // overlap
+  });
+
+  it('maps tile rects back and removes what the overlap saw twice', () => {
+    const tile = { x: 0, y: 0.5, w: 1, h: 0.5 };
+    expect(mapRectFromTile({ x: 0.1, y: 0.2, w: 0.5, h: 0.4 }, tile)).toEqual({ x: 0.1, y: 0.6, w: 0.5, h: 0.2 });
+    const merged = mergeTileResults([
+      { textBlocks: [{ text: 'Same line', rect: { x: 0.1, y: 0.50, w: 0.5, h: 0.03 } }], regions: [] },
+      { textBlocks: [{ text: 'same  line', rect: { x: 0.1, y: 0.505, w: 0.5, h: 0.03 } }, { text: 'Other', rect: { x: 0.1, y: 0.8, w: 0.5, h: 0.03 } }], regions: [] },
+    ]);
+    expect(merged.textBlocks.map((b) => b.text)).toEqual(['Same line', 'Other']);
+  });
+
+  it('reads a tall image slice by slice and merges the result', async () => {
+    const calls = [];
+    const provider = {
+      analyzeImage: async ({ tile }) => {
+        calls.push(tile);
+        return { textBlocks: [{ text: `slice ${tile.index}`, type: 'paragraph', rect: { x: 0.1, y: 0.4, w: 0.5, h: 0.1 } }], regions: [] };
+      },
+    };
+    const tall = createCanvas(500, 2000); tall.getContext('2d').fillStyle = '#eee'; tall.getContext('2d').fillRect(0, 0, 500, 2000);
+    const res = await analyzeWholeImage({ provider, buffer: tall.toBuffer('image/png'), mimeType: 'image/png', width: 500, height: 2000 });
+    expect(calls.length).toBeGreaterThan(1);
+    expect(calls.every((t) => t.count === calls.length)).toBe(true);
+    expect(res.textBlocks).toHaveLength(calls.length);
+    const ys = res.textBlocks.map((b) => b.rect.y);
+    expect(ys).toEqual([...ys].sort((a, b) => a - b)); // mapped into full-image coordinates, in order
+  });
+});
+
+describe('demo vision reader', () => {
+  it('finds the three flowchart boxes by pixel colour and numbers them left to right', async () => {
+    const { textBlocks, regions } = await mockAnalyze({ imageBuffer: flowchartPng() });
+    expect(regions).toHaveLength(3);
+    expect(textBlocks).toEqual([]);
+    expect(regions.map((r) => r.seq)).toEqual([1, 2, 3]);
+    expect(regions[0].rect.x).toBeLessThan(regions[1].rect.x);
+    expect(regions[0].rect.x).toBeCloseTo(60 / 800, 1);
+  });
+
+  it('falls back to a visible note when nothing is found', async () => {
+    const blank = createCanvas(300, 200); blank.getContext('2d').fillStyle = '#fff'; blank.getContext('2d').fillRect(0, 0, 300, 200);
+    const { textBlocks, regions } = await mockAnalyze({ imageBuffer: blank.toBuffer('image/png') });
+    expect(regions).toEqual([]);
+    expect(textBlocks).toHaveLength(1);
+  });
+});
+
+describe('region quality helpers', () => {
+  const r = (label, x, y, next = [], seq = 0) => ({ label, rect: { x, y, w: 0.1, h: 0.1 }, next, seq });
+
+  it('derives step order from arrows when the model gave no numbers', () => {
+    const regions = [r('Ship', 0.5, 0.5), r('Validate', 0.1, 0.1, ['Check']), r('Check', 0.3, 0.1, ['Pay']), r('Pay', 0.5, 0.1, ['Ship'])];
+    assignFlowOrder(regions);
+    expect(Object.fromEntries(regions.map((x) => [x.label, x.seq]))).toEqual({ Validate: 1, Check: 2, Pay: 3, Ship: 4 });
+  });
+
+  it('copes with cycles and unknown targets, and never overrides explicit numbers', () => {
+    const cyc = [r('A', 0.1, 0.1, ['B']), r('B', 0.3, 0.1, ['A', 'Ghost'])];
+    expect(() => assignFlowOrder(cyc)).not.toThrow();
+    expect(cyc.map((x) => x.seq).sort()).toEqual([1, 2]);
+    const explicit = [r('A', 0.1, 0.1, ['B'], 2), r('B', 0.3, 0.1, [], 1)];
+    assignFlowOrder(explicit);
+    expect(explicit.map((x) => x.seq)).toEqual([2, 1]);
+  });
+
+  it('flows through normalizeRegions (arrows -> chunk order)', () => {
+    const out = normalizeRegions(
+      [
+        { label: 'End', box_2d: [500, 500, 600, 600], next: [] },
+        { label: 'Start', box_2d: [100, 100, 200, 200], next: ['End'] },
+      ],
+      1
+    );
+    expect(out.map((x) => x.label)).toEqual(['Start', 'End']);
+    expect(out.map((x) => x.chunkId)).toEqual(['r_1_0', 'r_1_1']);
+  });
+
+  it('moves a misplaced box onto its text, but leaves correct boxes alone', () => {
+    const chunks = [{ type: 'paragraph', text: 'Check Stock', bbox: { x: 0.5, y: 0.5, w: 0.1, h: 0.02 } }, { type: 'paragraph', text: 'Pay', bbox: { x: 0.15, y: 0.15, w: 0.05, h: 0.02 } }];
+    const out = snapRegionsToText([r('Check Stock', 0.1, 0.1), r('Pay', 0.1, 0.1)], chunks);
+    expect(out[0].snapped).toBe(true);
+    expect(out[0].rect.x + out[0].rect.w / 2).toBeCloseTo(0.55, 5);
+    expect(out[0].rect.w).toBe(0.1); // same size
+    expect(out[1].snapped).toBeUndefined(); // label already inside its box
+  });
+});
+
+/* ---- whole pipeline with in-memory models ---- */
+const store = { doc: null, chunks: [] };
+vi.mock('../../models/Document.js', () => ({
+  Document: {
+    findById: async () => store.doc,
+    updateOne: async (_f, update) => { Object.assign(store.doc, update); },
+  },
+}));
+vi.mock('../../models/Chunk.js', async (importOriginal) => ({
+  ...(await importOriginal()), // keep rectSchema etc. that other models import
+  Chunk: { deleteMany: async () => { store.chunks = []; }, insertMany: async (arr) => { store.chunks.push(...arr); } },
+}));
+
+describe('runImagePipeline', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'reai-img-'));
+  beforeEach(() => { env.STORAGE_DIR = tmp; });
+
+  it('turns an uploaded image into a ready one-page document with region chunks', async () => {
+    const { runImagePipeline } = await import('./imagePipeline.js');
+    const dir = path.join(tmp, 'doc1');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'original.png'), flowchartPng());
+    store.doc = { _id: 'doc1', storageKey: 'doc1/original.png', status: 'uploaded' };
+    store.chunks = [];
+
+    await runImagePipeline('doc1');
+
+    expect(store.doc.status).toBe('ready');
+    expect(store.doc.pageCount).toBe(1);
+    expect(store.doc.pages[0]).toMatchObject({ number: 1, width: 800, height: 400 });
+    expect(store.doc.storageKey).toBe('doc1/image.png');
+    expect(fs.existsSync(path.join(dir, 'image.png'))).toBe(true);
+    expect(fs.existsSync(path.join(dir, 'original.png'))).toBe(false); // only the normalised copy is kept
+    expect(store.doc.regionCount).toBe(3);
+    expect(store.chunks.every((c) => c.type === 'image_region' && c.page === 1 && /^r_1_\d$/.test(c.chunkId))).toBe(true);
+    expect(store.chunks.every((c) => c.bbox.x >= 0 && c.bbox.x + c.bbox.w <= 1.0001)).toBe(true);
+  });
+
+  it('fails clearly when the image is damaged', async () => {
+    const { runImagePipeline } = await import('./imagePipeline.js');
+    const dir = path.join(tmp, 'doc2');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'original.png'), Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(200, 7)]));
+    store.doc = { _id: 'doc2', storageKey: 'doc2/original.png', status: 'uploaded' };
+    await runImagePipeline('doc2');
+    expect(store.doc.status).toBe('failed');
+    expect(store.doc.errorCode).toBe('BAD_IMAGE');
+  });
+});

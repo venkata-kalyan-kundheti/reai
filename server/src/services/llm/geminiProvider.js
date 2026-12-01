@@ -8,7 +8,42 @@ import { sleep } from '../../utils/sleep.js';
 export { PRIORITY };
 
 const BLOCKING_FINISH = new Set(['SAFETY', 'PROHIBITED_CONTENT', 'BLOCKLIST', 'SPII', 'IMAGE_SAFETY']);
-const DEFAULT_MODEL = 'gemini-2.5-flash';
+const DEFAULT_MODEL = 'gemini-3.8-flash';
+
+const FLASH_FALLBACKS = [
+  'gemini-3.8-flash',
+  'gemini-3.5-flash',
+  'gemini-3-flash-preview',
+  'gemini-flash-latest',
+  'gemini-3.1-flash-lite',
+];
+
+export function getModelCandidates(requested) {
+  const primary = requested || env.LLM_MODEL || DEFAULT_MODEL;
+  const customFallbacks = (env.LLM_FALLBACK_MODEL || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const seen = new Set();
+  const list = [];
+  const add = (m) => {
+    if (m && !seen.has(m)) {
+      seen.add(m);
+      list.push(m);
+    }
+  };
+
+  add(primary);
+  customFallbacks.forEach(add);
+
+  // In non-test environments, ensure a resilient cascade across Flash models
+  if (env.NODE_ENV !== 'test') {
+    FLASH_FALLBACKS.forEach(add);
+  }
+
+  return list;
+}
 
 const clients = new Map(); // apiKey -> client (text and vision may use different keys)
 let testClient = null;
@@ -56,15 +91,25 @@ export function thinkingConfigFor(model) {
 }
 
 function chooseModel(requested) {
-  const primary = requested || env.LLM_MODEL || DEFAULT_MODEL;
-  const fallback = env.LLM_FALLBACK_MODEL;
-  if (fallback && fallback !== primary) {
-    // If the primary bucket is paused (recent 429), go straight to the fallback's own quota.
-    if (schedulerFor(primary).isCoolingDown(1500) && !schedulerFor(fallback).isCoolingDown(0)) {
-      return { model: fallback, primary, fallback };
-    }
+  const candidates = getModelCandidates(requested);
+  let chosenIndex = 0;
+
+  for (let i = 0; i < candidates.length; i++) {
+    const m = candidates[i];
+    const sched = schedulerFor(m);
+    if (sched.blockedUntil && sched.blockedUntil > Date.now()) continue;
+    if (sched.isCoolingDown(1500)) continue;
+    chosenIndex = i;
+    break;
   }
-  return { model: primary, primary, fallback };
+
+  return {
+    model: candidates[chosenIndex],
+    candidates,
+    candidateIndex: chosenIndex,
+    primary: candidates[0],
+    fallback: candidates[1] || candidates[0],
+  };
 }
 
 /**
@@ -102,6 +147,8 @@ export async function* generateStream({
   parts = [], // extra content parts, e.g. an inline image for the vision model
   extraTokens = 0, // rough token cost of those parts (counted against TPM)
   responseSchema, // when set, Gemini is forced to return JSON matching this schema
+  thinkingBudget, // undefined = automatic (off for flash), null = model default, number = tokens
+  mediaResolution, // e.g. 'MEDIA_RESOLUTION_HIGH' for images where fine detail matters
   apiKey,
 }) {
   const ai = getAi(apiKey);
@@ -113,7 +160,8 @@ export async function* generateStream({
 
   let picked = chooseModel(model);
   let useThinking = true;
-  const maxAttempts = env.LLM_MAX_RETRIES + 1;
+  let useMedia = Boolean(mediaResolution);
+  const maxAttempts = Math.max(env.LLM_MAX_RETRIES + 1, (picked.candidates?.length || 1) + 1);
   meta.attempts = 0;
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
@@ -152,8 +200,13 @@ export async function* generateStream({
         maxOutputTokens: maxOut,
         abortSignal: ac.signal,
       };
-      const thinking = useThinking ? thinkingConfigFor(picked.model) : undefined;
+      let thinking;
+      if (useThinking) {
+        if (thinkingBudget === undefined) thinking = thinkingConfigFor(picked.model);
+        else if (thinkingBudget !== null) thinking = { thinkingBudget };
+      }
       if (thinking) config.thinkingConfig = thinking;
+      if (useMedia) config.mediaResolution = mediaResolution;
       if (responseSchema) {
         config.responseMimeType = 'application/json';
         config.responseSchema = responseSchema;
@@ -209,28 +262,34 @@ export async function* generateStream({
       );
 
       if (err.code === 'RATE_LIMITED') sched.penalize(err.retryAfterMs ?? 15000);
-      if (err.code === 'QUOTA_EXHAUSTED') {
-        // Block this bucket for a while so queued/new work fails fast. A fallback model has its own quota.
-        sched.blockDaily(60 * 60 * 1000, err);
+      if (err.code === 'QUOTA_EXHAUSTED' || err.code === 'MODEL_NOT_FOUND') {
+        // Block this bucket so queued/new work fails fast. A fallback model has its own quota.
+        sched.blockDaily(err.code === 'MODEL_NOT_FOUND' ? 24 * 60 * 60 * 1000 : 60 * 60 * 1000, err);
       }
 
       if (err.dropThinking && useThinking) useThinking = false;
+      if (err.dropMedia && useMedia) useMedia = false;
 
       // Never retry after text was already streamed - the caller must continue instead.
       if (err.partial) throw err;
 
-      const canSwitch =
-        Boolean(picked.fallback) &&
-        picked.model === picked.primary &&
-        ['RATE_LIMITED', 'UPSTREAM_UNAVAILABLE', 'TIMEOUT', 'QUOTA_EXHAUSTED'].includes(err.code) &&
-        !schedulerFor(picked.fallback).isCoolingDown(0);
+      const hasNextCandidate = Boolean(picked.candidates && picked.candidateIndex + 1 < picked.candidates.length);
+      const isSwitchableError = ['RATE_LIMITED', 'UPSTREAM_UNAVAILABLE', 'TIMEOUT', 'QUOTA_EXHAUSTED', 'MODEL_NOT_FOUND'].includes(err.code);
+      const canSwitch = hasNextCandidate && isSwitchableError;
 
-      const retryable = err.retryable || (err.code === 'QUOTA_EXHAUSTED' && canSwitch);
+      const retryable = err.retryable || canSwitch;
       if (!retryable || attempt >= maxAttempts - 1) throw err;
 
       if (canSwitch) {
-        picked = { ...picked, model: picked.fallback };
-        retryDelay = 400; // different quota bucket: no need to wait out the primary's cooldown
+        const fromModel = picked.model;
+        picked.candidateIndex = (picked.candidateIndex || 0) + 1;
+        picked.model = picked.candidates[picked.candidateIndex];
+        retryDelay = 200; // different model quota bucket: no need to wait out the primary's cooldown
+        logger.warn(
+          { from: fromModel, to: picked.model, code: err.code, remaining: picked.candidates.length - picked.candidateIndex },
+          'Dynamically switched to next model candidate in cascade'
+        );
+        onNotice?.({ type: 'model_fallback', from: fromModel, to: picked.model, reason: err.code });
       } else {
         retryDelay = backoffDelayMs(attempt, err.retryAfterMs);
       }

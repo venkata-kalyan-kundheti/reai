@@ -21,12 +21,23 @@ describe('normalizeRect', () => {
       width: 100,
     };
 
+    // default metrics: 0.9 em above the baseline, 0.22 em below; 4% of the font size as padding
     const rect = textItemToRect(item, viewport);
     expect(rect).not.toBeNull();
-    expect(rect.x).toBeCloseTo(0.1157, 3);
-    expect(rect.y).toBeCloseTo(0.0995, 3);
-    expect(rect.w).toBeCloseTo(0.1673, 3);
-    expect(rect.h).toBeCloseTo(0.0182, 3);
+    const pad = 12 * 0.04;
+    expect(rect.x).toBeCloseTo((72 - pad) / pageW, 4);
+    expect(rect.y).toBeCloseTo((792 - (700 + 0.9 * 12) - pad) / pageH, 4);
+    expect(rect.w).toBeCloseTo((100 + 2 * pad) / pageW, 4);
+    expect(rect.h).toBeCloseTo((1.12 * 12 + 2 * pad) / pageH, 4);
+  });
+
+  it('uses the font\'s own ascent and descent when pdf.js provides them', () => {
+    const viewport = { width: 612, height: 792, transform: [1, 0, 0, -1, 0, 792] };
+    const item = { transform: [10, 0, 0, 10, 100, 500], width: 50 };
+    const tall = textItemToRect(item, viewport, { ascent: 1.0, descent: -0.3 });
+    const short = textItemToRect(item, viewport, { ascent: 0.7, descent: -0.1 });
+    expect(tall.h).toBeGreaterThan(short.h);
+    expect(tall.h * 792).toBeCloseTo(1.3 * 10 + 0.8, 3);
   });
 
   it('returns null for item with NaN width or transform', () => {

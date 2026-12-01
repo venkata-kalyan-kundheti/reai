@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "node --watch src/index.js",
     "start": "node src/index.js",
-    "test": "vitest run"
+    "test": "vitest run",
+    "vision:debug": "node scripts/vision-debug.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.32.1",

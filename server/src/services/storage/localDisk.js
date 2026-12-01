@@ -37,13 +37,28 @@ export function resolveStoragePath(storageKey) {
   return resolved;
 }
 
-export async function saveUpload(tempPath, documentId) {
+export async function saveUpload(tempPath, documentId, fileName = 'original.pdf') {
   const storageRoot = getStorageRoot();
   const docDir = path.join(storageRoot, String(documentId));
   await fs.mkdir(docDir, { recursive: true });
-  const targetPath = path.join(docDir, 'original.pdf');
-  await fs.rename(tempPath, targetPath);
-  return `${documentId}/original.pdf`;
+  const targetPath = path.join(docDir, fileName);
+  // rename fails across drives (EXDEV) - fall back to copy
+  try {
+    await fs.rename(tempPath, targetPath);
+  } catch (err) {
+    if (err.code !== 'EXDEV') throw err;
+    await fs.copyFile(tempPath, targetPath);
+    await fs.unlink(tempPath).catch(() => {});
+  }
+  return `${documentId}/${fileName}`;
+}
+
+/** Write bytes straight into a document's folder (used for the normalised copy of an uploaded image). */
+export async function saveBuffer(buffer, documentId, fileName) {
+  const docDir = path.join(getStorageRoot(), String(documentId));
+  await fs.mkdir(docDir, { recursive: true });
+  await fs.writeFile(path.join(docDir, fileName), buffer);
+  return `${documentId}/${fileName}`;
 }
 
 export async function deleteDocumentFiles(documentId) {

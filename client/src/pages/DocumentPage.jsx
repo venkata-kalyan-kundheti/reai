@@ -10,6 +10,7 @@ import { SplitLayout } from '../components/layout/SplitLayout.jsx';
 import { PaneHeader } from '../components/layout/PaneHeader.jsx';
 import { Toolbar } from '../components/layout/Toolbar.jsx';
 import { PdfViewer } from '../components/pdf/PdfViewer.jsx';
+import { ImageViewer } from '../components/pdf/ImageViewer.jsx';
 import { AiPanel } from '../components/ai/AiPanel.jsx';
 import { ErrorBanner } from '../components/common/ErrorBanner.jsx';
 import { Spinner } from '../components/common/Spinner.jsx';
@@ -221,7 +222,11 @@ export function DocumentPage() {
   const pdfPanel = (
     <>
       {pdfHeader}
-      <PdfViewer onAskContext={(ctx) => setAskContext(ctx)} />
+      {doc?.kind === 'image' ? (
+        <ImageViewer onAskContext={(ctx) => setAskContext(ctx)} />
+      ) : (
+        <PdfViewer onAskContext={(ctx) => setAskContext(ctx)} />
+      )}
     </>
   );
 

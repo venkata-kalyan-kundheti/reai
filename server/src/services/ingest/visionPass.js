@@ -2,9 +2,10 @@ import { Document } from '../../models/Document.js';
 import { Chunk } from '../../models/Chunk.js';
 import { resolveStoragePath } from '../storage/index.js';
 import { getVisionProvider } from '../vision/index.js';
-import { normalizeRegions, regionToChunk } from '../vision/regions.js';
+import { normalizeRegions, regionToChunk, snapRegionsToText } from '../vision/regions.js';
 import { classifyError } from '../llm/errors.js';
 import { loadCanvas, openForRender, findFigurePages, renderPageJpeg } from './figures.js';
+import { refineItems } from '../vision/refine.js';
 import { logger } from '../../utils/logger.js';
 import { env } from '../../config/env.js';
 
@@ -63,7 +64,17 @@ export async function runVisionPass(documentId) {
           textChunks: pageChunks,
         });
 
-        const regions = normalizeRegions(raw, fp.page);
+        let regions = snapRegionsToText(normalizeRegions(raw, fp.page), pageChunks);
+        if (env.VISION_REFINE && regions.length) {
+          // snap onto the real shapes of the rendered page (same pixels the model saw), then dedupe again
+          const refined = await refineItems(image.buffer, regions.map((r) => ({ rect: r.rect, role: r.role, shapeType: r.shapeType })));
+          regions = normalizeRegions(regions.map((r, i) => ({
+            ...r,
+            rect: refined[i].rect,
+            polygon: refined[i].polygon || [],
+            pathType: refined[i].pathType || 'rect',
+          })), fp.page);
+        }
         const lastOrder = pageChunks.reduce((m, c) => Math.max(m, c.order), -1);
         regions.forEach((r, i) => {
           // placed right after the page's text chunks, in flow order (fractions keep text order intact)

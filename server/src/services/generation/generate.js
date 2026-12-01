@@ -36,7 +36,7 @@ export async function runGeneration(generationId, { resume = false } = {}) {
 
     const chunks = await Chunk.find({ documentId: gen.documentId })
       .sort({ order: 1 })
-      .select('chunkId page order type text')
+      .select('chunkId page order type text regionRole regionSeq figure label regionNext')
       .lean();
     if (!chunks.length) throw Object.assign(new Error('Document has no extractable text'), { code: 'NO_CHUNKS' });
 

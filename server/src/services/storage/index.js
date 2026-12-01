@@ -1,5 +1,6 @@
 export {
   saveUpload,
+  saveBuffer,
   resolveStoragePath,
   deleteDocumentFiles,
   deleteDocumentCascade,

@@ -13,6 +13,7 @@ export class LlmError extends Error {
     this.status = opts.status ?? null; // upstream HTTP status if any
     this.partial = Boolean(opts.partial); // true => some text was already streamed before failing
     this.dropThinking = Boolean(opts.dropThinking);
+    this.dropMedia = Boolean(opts.dropMedia);
     if (opts.cause) this.cause = opts.cause;
   }
 }
@@ -100,9 +101,11 @@ export function classifyError(err, ctx = {}) {
   if (status === 400 || /INVALID_ARGUMENT/i.test(message)) {
     // Some models reject `thinkingBudget: 0`; the provider drops the setting and tries once more.
     const dropThinking = /thinking/i.test(message);
+    const dropMedia = /media[_ ]?resolution/i.test(message);
     return new LlmError('BAD_REQUEST', USER_MESSAGES.BAD_REQUEST, {
-      retryable: dropThinking,
+      retryable: dropThinking || dropMedia,
       dropThinking,
+      dropMedia,
       status: 400,
       cause: err,
     });

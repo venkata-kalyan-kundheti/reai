@@ -23,19 +23,42 @@ export function normRect(minX, minY, maxX, maxY, pageW, pageH) {
 export const isValidRect = (r) =>
   r && [r.x, r.y, r.w, r.h].every(Number.isFinite) && r.w > 0 && r.h > 0;
 
-export function textItemToRect(item, viewport) {
+const clampNum = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
+
+/**
+ * Box around the glyphs of one text item, in normalized page coordinates.
+ *
+ * The box runs from the DESCENT line (bottom of g, p, y) to the ASCENT line (top of l, d, capitals) of the
+ * item's real font, not from the baseline up one full font size. (The old box was shifted up by roughly the
+ * descender height and sat on the wrong band of every line.) `style` is pdf.js's textContent.styles[fontName].
+ */
+export function textItemToRect(item, viewport, style) {
   if (!item || !Array.isArray(item.transform) || !Number.isFinite(item.width)) return null;
   const tx = multiply(viewport.transform, item.transform);
   const fontH = Math.hypot(tx[2], tx[3]);
   const len = Math.hypot(tx[0], tx[1]);
   if (!fontH || !len) return null;
-  const dx = (tx[0] / len) * item.width;
-  const dy = (tx[1] / len) * item.width;
+
+  const ascent = clampNum(Number.isFinite(style?.ascent) ? style.ascent : 0.9, 0.6, 1.1);
+  const descent = clampNum(Number.isFinite(style?.descent) ? Math.abs(style.descent) : 0.22, 0.05, 0.4);
+
+  // right = along the baseline for the item's advance width, up = the em vector (baseline -> top of the em square)
+  const rx = (tx[0] / len) * item.width;
+  const ry = (tx[1] / len) * item.width;
+  const ux = tx[2];
+  const uy = tx[3];
   const ox = tx[4];
   const oy = tx[5];
-  const xs = [ox, ox + dx, ox + tx[2], ox + dx + tx[2]];
-  const ys = [oy, oy + dy, oy + tx[3], oy + dy + tx[3]];
-  const pad = fontH * 0.1;
+
+  const xs = [];
+  const ys = [];
+  for (const a of [0, 1]) {
+    for (const b of [-descent, ascent]) {
+      xs.push(ox + rx * a + ux * b);
+      ys.push(oy + ry * a + uy * b);
+    }
+  }
+  const pad = fontH * 0.04;
   const r = normRect(
     Math.min(...xs) - pad,
     Math.min(...ys) - pad,

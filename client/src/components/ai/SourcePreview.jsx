@@ -20,7 +20,9 @@ export function SourcePreview() {
       }}
     >
       <div style={{ fontWeight: 600, color: 'var(--accent-primary)', marginBottom: '4px' }}>
-        Page {chunk.page} • Source Snippet
+        {chunk.type === 'image_region'
+          ? `📍 ${chunk.label || 'Diagram Part'}${chunk.regionSeq ? ` (Step ${chunk.regionSeq})` : ''} • Page ${chunk.page}`
+          : `Page ${chunk.page} • Source Snippet`}
       </div>
       <div style={{ color: '#cbd5e1', lineHeight: 1.4 }}>
         "{chunk.text.slice(0, 220)}{chunk.text.length > 220 ? '...' : ''}"

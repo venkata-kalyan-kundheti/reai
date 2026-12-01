@@ -101,6 +101,25 @@ describe('geminiProvider.generateStream', () => {
     expect(meta.model).toBe('fallback-lite');
   });
 
+  it('cascades dynamically through multiple models when encountering 404 or quota errors', async () => {
+    env.LLM_MODEL = 'pro-unsupported';
+    env.LLM_FALLBACK_MODEL = 'pro-quota-limited, flash-working';
+    const ai = fakeAi([
+      { throw: apiErr(404, 'models/pro-unsupported is not found') },
+      { throw: apiErr(429, 'GenerateRequestsPerDayPerProjectPerModel-FreeTier exceeded') },
+      { parts: [chunk('cascaded result', { finishReason: 'STOP' })] },
+    ]);
+    _setAiForTests(ai);
+    const meta = {};
+    const notices = [];
+    const p = collect(generateStream({ ...base, meta, onNotice: (n) => notices.push(n) }));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await p).toBe('cascaded result');
+    expect(ai.calls.map((c) => c.model)).toEqual(['pro-unsupported', 'pro-quota-limited', 'flash-working']);
+    expect(meta.model).toBe('flash-working');
+    expect(notices.some((n) => n.type === 'model_fallback')).toBe(true);
+  });
+
   it('retries after a hung stream (first-token timeout)', async () => {
     const ai = fakeAi([{ hang: true }, { parts: [chunk('recovered', { finishReason: 'STOP' })] }]);
     _setAiForTests(ai);
@@ -184,5 +203,35 @@ describe('geminiProvider.generateStream', () => {
     ac.abort();
     await assertion;
     expect(ai.calls).toHaveLength(1);
+  });
+});
+
+describe('vision call settings', () => {
+  it('can send an explicit thinking budget and high media resolution', async () => {
+    const ai = fakeAi([{ parts: [chunk('{}', { finishReason: 'STOP' })] }]);
+    _setAiForTests(ai);
+    await collect(generateStream({ ...base, thinkingBudget: 1024, mediaResolution: 'MEDIA_RESOLUTION_HIGH' }));
+    expect(ai.calls[0].config.thinkingConfig).toEqual({ thinkingBudget: 1024 });
+    expect(ai.calls[0].config.mediaResolution).toBe('MEDIA_RESOLUTION_HIGH');
+  });
+
+  it('null thinking budget leaves the model default (nothing sent)', async () => {
+    const ai = fakeAi([{ parts: [chunk('{}', { finishReason: 'STOP' })] }]);
+    _setAiForTests(ai);
+    await collect(generateStream({ ...base, thinkingBudget: null }));
+    expect(ai.calls[0].config.thinkingConfig).toBeUndefined();
+  });
+
+  it('retries without mediaResolution when the model rejects it', async () => {
+    const ai = fakeAi([
+      { throw: apiErr(400, 'INVALID_ARGUMENT: media_resolution is not supported for this model') },
+      { parts: [chunk('ok', { finishReason: 'STOP' })] },
+    ]);
+    _setAiForTests(ai);
+    const p = collect(generateStream({ ...base, mediaResolution: 'MEDIA_RESOLUTION_HIGH' }));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await p).toBe('ok');
+    expect(ai.calls[0].config.mediaResolution).toBeDefined();
+    expect(ai.calls[1].config.mediaResolution).toBeUndefined();
   });
 });

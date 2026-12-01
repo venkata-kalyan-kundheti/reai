@@ -29,7 +29,14 @@ const chunkSchema = new mongoose.Schema(
     // image_region only: what part of a figure this is, and its position in the flow (1 = first step)
     regionRole: { type: String },
     regionSeq: { type: Number },
+    regionConfidence: { type: String, enum: ['high', 'low'], default: 'high' },
     figure: { type: String },
+    label: { type: String },
+    regionNext: [{ type: String }],
+    // polygon contour & shape metadata for accurate non-rectangular highlighting
+    regionPolygon: [{ x: { type: Number }, y: { type: Number }, _id: false }],
+    regionPathType: { type: String, enum: ['rect', 'polygon', 'polyline'], default: 'rect' },
+    regionShapeType: { type: String },
   },
   { timestamps: false }
 );

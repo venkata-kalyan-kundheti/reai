@@ -14,8 +14,8 @@ export function UploadPage() {
 
   const pollDocumentReady = async (docId) => {
     setStatusMessage('Parsing pages and analyzing text layers...');
-    const maxAttempts = 60;
-    for (let i = 0; i < maxAttempts; i++) {
+    // Poll indefinitely until the document is ready or fails
+    while (true) {
       try {
         const { document: doc } = await fetchDocument(docId);
         if (doc.status === 'ready') {
@@ -32,14 +32,22 @@ export function UploadPage() {
       }
       await new Promise((r) => setTimeout(r, 1500));
     }
-    setError('Document processing timed out');
-    setIsUploading(false);
   };
 
   const handleFile = async (file) => {
     if (!file) return;
-    if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) {
-      setError('Please select a valid PDF file.');
+    const name = file.name.toLowerCase();
+    if (/\.(heic|heif)$/.test(name)) {
+      setError('HEIC photos are not supported. Export it as JPG or PNG first.');
+      return;
+    }
+    if (/\.svg$/.test(name)) {
+      setError('SVG files are not supported. Export it as PNG or PDF first.');
+      return;
+    }
+    const looksValid = file.type === 'application/pdf' || /^image\/(png|jpe?g|webp|gif)$/.test(file.type) || /\.(pdf|png|jpe?g|webp|gif)$/.test(name);
+    if (!looksValid) {
+      setError('Please select a PDF or an image (PNG, JPG, WebP, GIF).');
       return;
     }
 
@@ -102,7 +110,7 @@ export function UploadPage() {
           type="file"
           ref={fileInputRef}
           onChange={(e) => handleFile(e.target.files?.[0])}
-          accept="application/pdf"
+          accept="application/pdf,image/png,image/jpeg,image/webp,image/gif"
           style={{ display: 'none' }}
         />
 
@@ -115,10 +123,10 @@ export function UploadPage() {
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '12px' }}>
             <div style={{ fontSize: '2.5rem' }}>📄</div>
             <div style={{ fontSize: '1.1rem', fontWeight: 600 }}>
-              Drop your PDF here, or <span style={{ color: 'var(--accent-primary)' }}>browse</span>
+              Drop a PDF or an image here, or <span style={{ color: 'var(--accent-primary)' }}>browse</span>
             </div>
             <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
-              Supports PDFs up to 25 MB • Fully private guest session
+              PDFs and images (PNG, JPG, WebP, GIF) up to 25 MB • Fully private guest session
             </div>
           </div>
         )}

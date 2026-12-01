@@ -46,7 +46,7 @@ export async function extractText(pdfPath) {
         for (const item of content.items) {
           if (typeof item.str !== 'string' || item.str.trim() === '') continue;
           if (!isHorizontalItem(item, viewport)) continue;
-          const rect = textItemToRect(item, viewport);
+          const rect = textItemToRect(item, viewport, content.styles?.[item.fontName]);
           const fontSize = Math.abs(item.height) || Math.abs(item.transform[3]) || 0;
           if (!rect || !fontSize) continue;
           meta.items.push({ str: item.str, rect, fontSize, hasEOL: !!item.hasEOL });

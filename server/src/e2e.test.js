@@ -126,3 +126,88 @@ describe('End-to-End Ingestion and Generation Flow', () => {
   }, 45000);
 });
 
+
+/* ------------------------------------------------------------------------------------------------
+ * Image uploads: a screenshot / workflow picture becomes a one-page document with region chunks.
+ * (Runs with the mock providers, so no API key is needed; it needs MongoDB like the test above.)
+ * ---------------------------------------------------------------------------------------------- */
+describe('Image upload flow', () => {
+  let imgDocId = null;
+  let cookie = null;
+  const withCookie = (r) => (cookie ? r.set('Cookie', cookie) : r);
+
+  const flowchart = async () => {
+    const { createCanvas } = await import('@napi-rs/canvas');
+    const c = createCanvas(800, 400);
+    const g = c.getContext('2d');
+    g.fillStyle = '#fff'; g.fillRect(0, 0, 800, 400);
+    [['#add8e6', 60], ['#90ee90', 320], ['#f0e68c', 580]].forEach(([color, x]) => {
+      g.fillStyle = color; g.fillRect(x, 160, 160, 80); g.strokeStyle = '#000'; g.lineWidth = 3; g.strokeRect(x, 160, 160, 80);
+    });
+    return c.toBuffer('image/png');
+  };
+
+  beforeAll(async () => {
+    await connectDb();
+  });
+
+  afterAll(async () => {
+    if (imgDocId) await deleteDocumentCascade(imgDocId).catch(() => {});
+    await mongoose.connection.close();
+  });
+
+  it('rejects formats we cannot read with a helpful message', async () => {
+    const res = await request(app).post('/api/documents').attach('file', Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>'), 'x.svg');
+    expect(res.status).toBe(415);
+    expect(res.body.error.message).toMatch(/SVG/i);
+  });
+
+  it('does not trust the file extension', async () => {
+    const res = await request(app).post('/api/documents').attach('file', Buffer.from('just some text, not a picture at all'), 'fake.png');
+    expect(res.status).toBe(415);
+  });
+
+  it('uploads a PNG and it becomes a ready one-page image document', async () => {
+    const up = await request(app).post('/api/documents').attach('file', await flowchart(), { filename: 'workflow.png', contentType: 'image/png' });
+    expect([200, 202]).toContain(up.status);
+    expect(up.body.document.kind).toBe('image');
+    imgDocId = up.body.document._id;
+    cookie = (up.headers['set-cookie'] || []).find((c) => c.startsWith('reai_guest='));
+
+    let doc;
+    for (let i = 0; i < 30; i++) {
+      doc = (await withCookie(request(app).get(`/api/documents/${imgDocId}`))).body.document;
+      if (['ready', 'failed'].includes(doc.status)) break;
+      await new Promise((r) => setTimeout(r, 300));
+    }
+    expect(doc.status).toBe('ready');
+    expect(doc.pageCount).toBe(1);
+    expect(doc.pages[0]).toMatchObject({ width: 800, height: 400 });
+    expect(doc.regionCount).toBe(3);
+  });
+
+  it('serves the stored image with the right content type', async () => {
+    const res = await withCookie(request(app).get(`/api/documents/${imgDocId}/file`));
+    expect(res.status).toBe(200);
+    expect(res.headers['content-type']).toMatch(/image\/png/);
+  });
+
+  it('exposes the diagram parts as chunks and explains them as workflow steps', async () => {
+    const chunks = (await withCookie(request(app).get(`/api/documents/${imgDocId}/chunks`))).body.chunks;
+    expect(chunks.filter((c) => c.type === 'image_region')).toHaveLength(3);
+
+    const gen = await withCookie(request(app).post('/api/generations').send({ documentId: imgDocId }));
+    expect([200, 202]).toContain(gen.status);
+    const id = gen.body.generation._id;
+
+    let g;
+    for (let i = 0; i < 40; i++) {
+      g = (await withCookie(request(app).get(`/api/generations/${id}`))).body.generation;
+      if (['done', 'failed'].includes(g.status)) break;
+      await new Promise((r) => setTimeout(r, 300));
+    }
+    expect(g.status).toBe('done');
+    expect(g.segments.length).toBeGreaterThan(0);
+    expect(g.segments.some((s) => s.sources.some((x) => x.startsWith('r_1_')))).toBe(true);
+  });
+});

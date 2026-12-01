@@ -32,7 +32,16 @@ export function buildOutline(chunks, { maxEntries = 60, maxChars = 3000 } = {}) 
 }
 
 export function formatChunk(c) {
-  if (c.type === 'image_region') return `[${c.chunkId}] (Page ${c.page}, figure part): ${c.text.replace(/\s+/g, ' ')}`;
+  if (c.type === 'image_region') {
+    const details = [];
+    if (c.figure) details.push(`Figure: ${c.figure}`);
+    if (c.label) details.push(`Part: ${c.label}`);
+    if (c.regionRole) details.push(`Role: ${c.regionRole}`);
+    if (c.regionSeq) details.push(`Step: ${c.regionSeq}`);
+    if (c.regionNext?.length) details.push(`Points To: ${c.regionNext.join('; ')}`);
+    const tag = details.length ? `, ${details.join(', ')}` : ', figure part';
+    return `[${c.chunkId}] (Page ${c.page}${tag}): ${c.text.replace(/\s+/g, ' ')}`;
+  }
   return `[${c.chunkId}] (Page ${c.page}): ${c.text.replace(/\s+/g, ' ')}`;
 }
 
