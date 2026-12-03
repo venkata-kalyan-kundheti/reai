@@ -18,7 +18,7 @@ const chunkSchema = new mongoose.Schema(
     order: { type: Number, required: true },
     type: {
       type: String,
-      enum: ['heading', 'paragraph', 'list_item', 'caption', 'image_region'],
+      enum: ['heading', 'paragraph', 'list_item', 'caption', 'table', 'image_region'],
       required: true,
     },
     text: { type: String, required: true },
@@ -26,13 +26,17 @@ const chunkSchema = new mongoose.Schema(
     bbox: { type: rectSchema, required: true },
     fontSize: { type: Number, default: 10 },
     column: { type: Number, default: 0 },
-    // image_region only: what part of a figure this is, and its position in the flow (1 = first step)
+    // image_region only: what part of a figure this is, hierarchy parent, and flow graph links
+    parentRegionId: { type: String },
     regionRole: { type: String },
     regionSeq: { type: Number },
     regionConfidence: { type: String, enum: ['high', 'low'], default: 'high' },
     figure: { type: String },
     label: { type: String },
     regionNext: [{ type: String }],
+    regionNextIds: [{ type: String }],
+    regionFromId: { type: String },
+    regionToId: { type: String },
     // polygon contour & shape metadata for accurate non-rectangular highlighting
     regionPolygon: [{ x: { type: Number }, y: { type: Number }, _id: false }],
     regionPathType: { type: String, enum: ['rect', 'polygon', 'polyline'], default: 'rect' },

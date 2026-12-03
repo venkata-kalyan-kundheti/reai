@@ -37,6 +37,8 @@ export function formatChunk(c) {
     if (c.figure) details.push(`Figure: ${c.figure}`);
     if (c.label) details.push(`Part: ${c.label}`);
     if (c.regionRole) details.push(`Role: ${c.regionRole}`);
+    if (c.parentRegionId) details.push(`Inside: ${c.parentRegionId}`);
+    if (c.regionFromId || c.regionToId) details.push(`Connects: ${c.regionFromId || '?'} -> ${c.regionToId || '?'}`);
     if (c.regionSeq) details.push(`Step: ${c.regionSeq}`);
     if (c.regionNext?.length) details.push(`Points To: ${c.regionNext.join('; ')}`);
     const tag = details.length ? `, ${details.join(', ')}` : ', figure part';
@@ -45,13 +47,71 @@ export function formatChunk(c) {
   return `[${c.chunkId}] (Page ${c.page}): ${c.text.replace(/\s+/g, ' ')}`;
 }
 
+/**
+ * Filter out short fragmented PDF text chunks (`paragraph` / `list_item` <= 140 chars) whose bbox sits inside
+ * extracted diagram/container `image_region`s on the same page, so diagram box labels aren't duplicated as body prose.
+ */
+export function dedupeDiagramTextChunks(chunks = []) {
+  const byPageRegions = new Map();
+  for (const c of chunks) {
+    if (c.type !== 'image_region' || !c.bbox) continue;
+    if (!byPageRegions.has(c.page)) byPageRegions.set(c.page, []);
+    byPageRegions.get(c.page).push(c);
+  }
+  if (!byPageRegions.size) return chunks;
+
+  const containment = (inner, outer) => {
+    const ix = Math.max(0, Math.min(inner.x + inner.w, outer.x + outer.w) - Math.max(inner.x, outer.x));
+    const iy = Math.max(0, Math.min(inner.y + inner.h, outer.y + outer.h) - Math.max(inner.y, outer.y));
+    const area = inner.w * inner.h;
+    return area > 0 ? (ix * iy) / area : 0;
+  };
+
+  return chunks.filter((c) => {
+    if (c.type === 'image_region' || c.type === 'heading' || c.type === 'caption') return true;
+    if (!c.bbox || (c.text || '').length > 140) return true;
+    const regions = byPageRegions.get(c.page);
+    if (!regions?.length) return true;
+    return !regions.some((r) => containment(c.bbox, r.bbox) >= 0.8);
+  });
+}
+
 export function rectsOverlap(a, b) {
   return !(a.x > b.x + b.w || a.x + a.w < b.x || a.y > b.y + b.h || a.y + a.h < b.y);
 }
 
-/** Chunks on `page` whose box intersects the user's selection rectangle. */
+function overlapArea(a, b) {
+  const ix = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x));
+  const iy = Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+  return ix * iy;
+}
+
+const CONTAINER_ROLES = new Set(['container', 'stage', 'diagram', 'table']);
+
+/**
+ * Chunks on `page` whose geometry intersects the user's selection rectangle,
+ * ordered so tight inner matches rank ahead of broad outer containers.
+ */
 export function chunksInRegion(chunks, page, rect) {
-  return chunks.filter((c) => c.page === page && c.bbox && rectsOverlap(c.bbox, rect));
+  if (!rect) return [];
+  const selArea = Math.max(1e-6, rect.w * rect.h);
+  const scored = [];
+  for (let i = 0; i < chunks.length; i++) {
+    const c = chunks[i];
+    if (c.page !== page || !c.bbox) continue;
+    const boxes = c.rects?.length ? c.rects : [c.bbox];
+    if (!boxes.some((r) => rectsOverlap(r, rect))) continue;
+
+    const inter = boxes.reduce((max, r) => Math.max(max, overlapArea(r, rect)), 0);
+    const chunkArea = Math.max(1e-6, c.bbox.w * c.bbox.h);
+    const containmentInChunk = inter / chunkArea; // how much of this chunk sits inside the box
+    const coverageOfSelection = inter / selArea; // how much of the box this chunk fills
+    const containerPenalty = CONTAINER_ROLES.has(c.regionRole) ? 0.35 : 0;
+    const score = containmentInChunk * 2 + coverageOfSelection - containerPenalty;
+    scored.push({ c, score, idx: i });
+  }
+  scored.sort((a, b) => b.score - a.score || a.idx - b.idx);
+  return scored.map((s) => s.c);
 }
 
 /** BM25-lite: rank chunks by how well they match the query words. */

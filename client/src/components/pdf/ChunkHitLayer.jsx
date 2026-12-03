@@ -2,15 +2,19 @@ import React from 'react';
 import { useDocStore } from '../../store/useDocStore.js';
 import { useViewStore } from '../../store/useViewStore.js';
 import { useScrollSync } from '../../hooks/useScrollSync.js';
-import { normToPx, polyToSvgPoints } from '../../lib/geometry.js';
+import { normToPx, polyToSvgPoints, polylineToSvgPath } from '../../lib/geometry.js';
+import { resolveSegmentForChunk } from '../../lib/segmentIndex.js';
 
 export function ChunkHitLayer({ pageNumber, pageWidth, pageHeight }) {
-  const { chunks, sourceToSegmentIndex } = useDocStore();
+  const { chunks, segments, sourceToSegmentIndex } = useDocStore();
   const {
     setActiveSegmentId,
     setHoveredChunkId,
     setHoveredSegmentId,
     setPinnedSourceId,
+    highlightMode,
+    hoverSpotlightReady,
+    pointingEnabled,
   } = useViewStore();
 
   const { scrollToSegment } = useScrollSync();
@@ -18,13 +22,22 @@ export function ChunkHitLayer({ pageNumber, pageWidth, pageHeight }) {
   if (!pageWidth || !pageHeight) return null;
 
   const pageChunks = chunks.filter((c) => c.page === pageNumber);
-  const polyChunks = pageChunks.filter(c => c.type === 'image_region' && c.regionPolygon?.length >= 3);
-  const rectChunks = pageChunks.filter(c => !(c.type === 'image_region' && c.regionPolygon?.length >= 3));
+  const areaOf = (c) => (c.bbox ? c.bbox.w * c.bbox.h : 1);
+  const isContainer = (c) => ['container', 'stage', 'diagram', 'table'].includes(c.regionRole);
+  // Render larger outer containers first and smaller inner components last so nested parts stay clickable on top.
+  const sortForHitLayer = (list) =>
+    [...list].sort((a, b) => (isContainer(b) ? 1 : 0) - (isContainer(a) ? 1 : 0) || areaOf(b) - areaOf(a));
+
+  const isPolylineChunk = (c) => c.type === 'image_region' && c.regionPathType === 'polyline' && c.regionPolygon?.length >= 2;
+  const isPolygonChunk = (c) => c.type === 'image_region' && !isPolylineChunk(c) && c.regionPolygon?.length >= 3;
+  const polylineChunks = sortForHitLayer(pageChunks.filter(isPolylineChunk));
+  const polyChunks = sortForHitLayer(pageChunks.filter(isPolygonChunk));
+  const rectChunks = sortForHitLayer(pageChunks.filter((c) => !isPolylineChunk(c) && !isPolygonChunk(c)));
 
   const handleEnter = (chunk) => {
-    const citingSegments = sourceToSegmentIndex.get(chunk.chunkId) || [];
+    const targetSegId = resolveSegmentForChunk(chunk, pageChunks, sourceToSegmentIndex, segments);
     setHoveredChunkId(chunk.chunkId);
-    if (citingSegments.length > 0) setHoveredSegmentId(citingSegments[0]);
+    if (targetSegId) setHoveredSegmentId(targetSegId);
   };
 
   const handleLeave = () => {
@@ -34,27 +47,28 @@ export function ChunkHitLayer({ pageNumber, pageWidth, pageHeight }) {
 
   const handleClick = (chunk, e) => {
     e.stopPropagation();
-    const citingSegments = sourceToSegmentIndex.get(chunk.chunkId) || [];
+    const targetSegId = resolveSegmentForChunk(chunk, pageChunks, sourceToSegmentIndex, segments);
     setPinnedSourceId(chunk.chunkId);
-    if (citingSegments.length > 0) {
-      const targetSegId = citingSegments[0];
+    if (targetSegId) {
       setActiveSegmentId(targetSegId);
       scrollToSegment(targetSegId);
     }
   };
 
   const getTitle = (chunk) => {
-    const citingSegments = sourceToSegmentIndex.get(chunk.chunkId) || [];
+    const targetSegId = resolveSegmentForChunk(chunk, pageChunks, sourceToSegmentIndex, segments);
     if (chunk.type === 'image_region') {
-      return `${chunk.label || 'Part'}${chunk.regionRole ? ` [${chunk.regionRole}]` : ''}: ${chunk.text}${citingSegments.length > 0 ? ' • Click to jump to explanation' : ''}`;
+      return `${chunk.label || 'Part'}${chunk.regionRole ? ` [${chunk.regionRole}]` : ''}: ${chunk.text}${targetSegId ? ' • Click to jump to explanation' : ''}`;
     }
-    return citingSegments.length > 0 ? 'Click to see the explaining AI segment' : undefined;
+    return targetSegId ? 'Click to see the explaining AI segment' : 'Click to ask AI about this paragraph';
   };
 
+  const spotlightClear = pointingEnabled && highlightMode === 'spotlight' && hoverSpotlightReady;
+
   return (
-    <div className="chunk-hit-layer">
-      {/* SVG polygon hit areas for non-rectangular diagram components */}
-      {polyChunks.length > 0 && (
+    <div className={`chunk-hit-layer ${spotlightClear ? 'spotlight-clear' : ''}`}>
+      {/* SVG polygon and polyline hit areas for non-rectangular diagram components */}
+      {(polyChunks.length > 0 || polylineChunks.length > 0) && (
         <svg className="chunk-hit-svg" width={pageWidth} height={pageHeight} viewBox={`0 0 ${pageWidth} ${pageHeight}`}>
           {polyChunks.map((chunk) => (
             <polygon
@@ -69,6 +83,22 @@ export function ChunkHitLayer({ pageNumber, pageWidth, pageHeight }) {
               <title>{getTitle(chunk)}</title>
             </polygon>
           ))}
+          {polylineChunks.map((chunk) => (
+            <path
+              key={chunk.chunkId}
+              d={polylineToSvgPath(chunk.regionPolygon, pageWidth, pageHeight)}
+              fill="none"
+              stroke="transparent"
+              strokeWidth="14"
+              strokeLinecap="round"
+              cursor="pointer"
+              onMouseEnter={() => handleEnter(chunk)}
+              onMouseLeave={handleLeave}
+              onClick={(e) => handleClick(chunk, e)}
+            >
+              <title>{getTitle(chunk)}</title>
+            </path>
+          ))}
         </svg>
       )}
 
@@ -76,11 +106,12 @@ export function ChunkHitLayer({ pageNumber, pageWidth, pageHeight }) {
       {rectChunks.map((chunk) => {
         const px = normToPx(chunk.bbox, pageWidth, pageHeight);
         if (!px) return null;
+        const containerClass = isContainer(chunk) ? 'container-region' : '';
         return (
           <div
             key={chunk.chunkId}
             id={`chunk-${chunk.chunkId}`}
-            className={`chunk-hit-box ${chunk.type === 'image_region' ? 'region' : ''}`}
+            className={`chunk-hit-box ${chunk.type === 'image_region' ? 'region' : ''} ${containerClass}`}
             style={{
               left: `${px.left}px`,
               top: `${px.top}px`,

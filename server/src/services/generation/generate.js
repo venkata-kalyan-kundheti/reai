@@ -1,15 +1,18 @@
+import mongoose from 'mongoose';
 import { Generation } from '../../models/Generation.js';
+import { Document } from '../../models/Document.js';
 import { Chunk } from '../../models/Chunk.js';
 import { getLlmProvider } from '../llm/index.js';
 import { buildSystemPrompt } from '../llm/prompts.js';
 import { classifyError, USER_MESSAGES } from '../llm/errors.js';
 import { sectionChunks, targetSegmentCount } from './sectioning.js';
-import { buildOutline } from './context.js';
+import { buildOutline, dedupeDiagramTextChunks } from './context.js';
 import { prepareSegment } from './validateSegments.js';
 import { runSection } from './sectionRunner.js';
+import { loadDocumentVisualParts } from './visualContext.js';
 import { runner } from './runner.js';
 import { logger } from '../../utils/logger.js';
-import { env } from '../../config/env.js';
+import { env, getLlmApiKeys } from '../../config/env.js';
 
 /** Errors a user can fix by simply trying again later (everything else needs a config/content change). */
 const NOT_RESUMABLE = new Set(['AUTH_ERROR', 'MODEL_NOT_FOUND', 'BAD_REQUEST', 'CONTENT_BLOCKED']);
@@ -26,9 +29,10 @@ export function startGeneration(gen, { resume = false } = {}) {
   });
 }
 
-export async function runGeneration(generationId, { resume = false } = {}) {
+export async function runGeneration(generationId, { resume = false, parallel } = {}) {
   const id = String(generationId);
   const signal = runner.getSignal(id);
+  let lookahead = null;
 
   try {
     const gen = await Generation.findById(generationId);
@@ -36,14 +40,24 @@ export async function runGeneration(generationId, { resume = false } = {}) {
 
     const chunks = await Chunk.find({ documentId: gen.documentId })
       .sort({ order: 1 })
-      .select('chunkId page order type text regionRole regionSeq figure label regionNext')
+      .select('chunkId page order type text bbox parentRegionId regionRole regionSeq figure label regionNext regionNextIds regionFromId regionToId')
       .lean();
     if (!chunks.length) throw Object.assign(new Error('Document has no extractable text'), { code: 'NO_CHUNKS' });
 
+    let doc = null;
+    let imageVisual = { parts: [], extraTokens: 0, mediaResolution: undefined };
+    if (env.LLM_PROVIDER === 'gemini' && mongoose.connection.readyState === 1) {
+      doc = await Document.findById(gen.documentId).select('kind mimeType storageKey').lean();
+      if (doc?.kind === 'image') {
+        imageVisual = await loadDocumentVisualParts(doc);
+      }
+    }
+
     const chunkMap = new Map(chunks.map((c) => [c.chunkId, c]));
     const validChunkIds = new Set(chunkMap.keys());
-    const sections = sectionChunks(chunks);
-    const outline = buildOutline(chunks);
+    const cleanChunks = dedupeDiagramTextChunks(chunks);
+    const sections = sectionChunks(cleanChunks);
+    const outline = buildOutline(cleanChunks);
     const llm = getLlmProvider();
     const system = buildSystemPrompt(gen.level, gen.goal, 'explain');
 
@@ -77,39 +91,111 @@ export async function runGeneration(generationId, { resume = false } = {}) {
 
     let usageCalls = 0;
     let usageTokens = 0;
+    const canParallel =
+      (parallel ?? (env.LLM_PROVIDER === 'gemini' && getLlmApiKeys({ includeSpillover: false }).length >= 2)) &&
+      sections.length - startIndex > 1;
+
+    const pushSegment = async (raw, secIdx) => {
+      const seg = prepareSegment(raw, order++, chunkMap, { section: secIdx, level: gen.level, mode: 'explain' });
+      emitted.push(seg);
+      await Generation.updateOne({ _id: gen._id }, { $push: { segments: seg } });
+      runner.emitEvent(id, 'segment', seg);
+    };
+
+    const visualForSection = async (secChunks) => {
+      if (!doc || env.LLM_PROVIDER !== 'gemini') return imageVisual;
+      return doc.kind === 'image' ? imageVisual : loadDocumentVisualParts(doc, secChunks);
+    };
+
+    const launchLookahead = async (secIdx) => {
+      const ac = new AbortController();
+      const onOuterAbort = () => ac.abort(signal.reason);
+      signal?.addEventListener('abort', onOuterAbort, { once: true });
+
+      const sec = sections[secIdx];
+      const secVisual = await visualForSection(sec);
+      const prevChunks = sections[secIdx - 1] || [];
+      const tailHint = prevChunks.slice(-2).map((c) => c.text.slice(0, 140));
+      const buffered = [];
+
+      const promise = runSection({
+        llm,
+        system,
+        chunks: sec,
+        sectionIndex: secIdx,
+        sectionCount: sections.length,
+        outline,
+        question: gen.question,
+        previousTail: tailHint,
+        targetSegments: targetSegmentCount(sec.length),
+        validChunkIds,
+        signal: ac.signal,
+        initialWritten: [],
+        parts: secVisual.parts,
+        extraTokens: secVisual.extraTokens,
+        mediaResolution: secVisual.mediaResolution,
+        onSegment: async (raw) => {
+          buffered.push(raw);
+        },
+      })
+        .then(
+          (res) => ({ ok: true, res, buffered }),
+          (err) => ({ ok: false, err })
+        )
+        .finally(() => {
+          signal?.removeEventListener('abort', onOuterAbort);
+        });
+
+      return { secIdx, promise, ac };
+    };
 
     for (let i = startIndex; i < sections.length; i++) {
       if (signal?.aborted) throw Object.assign(new Error('cancelled'), { code: 'CANCELLED' });
 
       runner.emitEvent(id, 'progress', { sectionIndex: i, sectionCount: sections.length, state: 'writing' });
 
-      const section = sections[i];
-      const previousTail = emitted
-        .slice(-3)
-        .map((s) => s.text.slice(0, 140));
-      const initialWritten = emitted.filter((s) => s.section === i);
+      const currentLookahead = lookahead && lookahead.secIdx === i ? lookahead : null;
+      lookahead = null;
 
-      const result = await runSection({
-        llm,
-        system,
-        chunks: section,
-        sectionIndex: i,
-        sectionCount: sections.length,
-        outline,
-        question: gen.question,
-        previousTail: initialWritten.length ? [] : previousTail,
-        targetSegments: targetSegmentCount(section.length),
-        validChunkIds,
-        signal,
-        initialWritten,
-        onNotice: (n) => runner.emitEvent(id, 'notice', n),
-        onSegment: async (raw) => {
-          const seg = prepareSegment(raw, order++, chunkMap, { section: i });
-          emitted.push(seg);
-          await Generation.updateOne({ _id: gen._id }, { $push: { segments: seg } });
-          runner.emitEvent(id, 'segment', seg);
-        },
-      });
+      if (canParallel && i + 1 < sections.length) {
+        lookahead = await launchLookahead(i + 1);
+      }
+
+      let result;
+      if (currentLookahead) {
+        const out = await currentLookahead.promise;
+        if (!out.ok) throw out.err;
+        for (const raw of out.buffered) {
+          if (signal?.aborted) throw Object.assign(new Error('cancelled'), { code: 'CANCELLED' });
+          await pushSegment(raw, i);
+        }
+        result = out.res;
+      } else {
+        const section = sections[i];
+        const secVisual = await visualForSection(section);
+        const previousTail = emitted.slice(-3).map((s) => s.text.slice(0, 140));
+        const initialWritten = emitted.filter((s) => s.section === i);
+
+        result = await runSection({
+          llm,
+          system,
+          chunks: section,
+          sectionIndex: i,
+          sectionCount: sections.length,
+          outline,
+          question: gen.question,
+          previousTail: initialWritten.length ? [] : previousTail,
+          targetSegments: targetSegmentCount(section.length),
+          validChunkIds,
+          signal,
+          initialWritten,
+          parts: secVisual.parts,
+          extraTokens: secVisual.extraTokens,
+          mediaResolution: secVisual.mediaResolution,
+          onNotice: (n) => runner.emitEvent(id, 'notice', n),
+          onSegment: async (raw) => pushSegment(raw, i),
+        });
+      }
 
       usageCalls += result.calls;
       usageTokens += result.tokens;
@@ -124,6 +210,10 @@ export async function runGeneration(generationId, { resume = false } = {}) {
     await Generation.updateOne({ _id: gen._id }, { status: 'done', finishedAt: new Date() });
     runner.emitEvent(id, 'done', { segmentCount: emitted.length, finishedAt: new Date(), calls: usageCalls, tokens: usageTokens });
   } catch (err) {
+    if (lookahead) {
+      lookahead.ac?.abort('stopped');
+      await lookahead.promise.catch(() => {});
+    }
     const superseded = signal?.aborted && signal.reason === 'superseded';
     const e = classifyError(err);
 

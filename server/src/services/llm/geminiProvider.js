@@ -1,5 +1,6 @@
+import crypto from 'node:crypto';
 import { GoogleGenAI } from '@google/genai';
-import { env } from '../../config/env.js';
+import { env, getLlmApiKeys } from '../../config/env.js';
 import { logger } from '../../utils/logger.js';
 import { LlmError, USER_MESSAGES, classifyError, backoffDelayMs } from './errors.js';
 import { getScheduler, PRIORITY } from './gemini/scheduler.js';
@@ -47,12 +48,19 @@ export function getModelCandidates(requested) {
 
 const clients = new Map(); // apiKey -> client (text and vision may use different keys)
 let testClient = null;
+let rrCursor = 0;
+
+export function keyTag(apiKey) {
+  if (!apiKey) return 'default';
+  return 'k_' + crypto.createHash('sha256').update(String(apiKey)).digest('hex').slice(0, 8);
+}
 
 export function getAi(apiKey = env.LLM_API_KEY) {
-  if (testClient) return testClient;
-  if (!clients.has(apiKey)) {
+  if (testClient) return typeof testClient === 'function' ? testClient(apiKey) : testClient;
+  const cacheKey = apiKey || '';
+  if (!clients.has(cacheKey)) {
     clients.set(
-      apiKey,
+      cacheKey,
       new GoogleGenAI({
         apiKey,
         // We own retries (so they respect the scheduler). Disable the SDK's hidden ones.
@@ -60,10 +68,10 @@ export function getAi(apiKey = env.LLM_API_KEY) {
       })
     );
   }
-  return clients.get(apiKey);
+  return clients.get(cacheKey);
 }
 
-/** Test hook: inject a fake `{ models: { generateContentStream } }` client. */
+/** Test hook: inject a fake `{ models: { generateContentStream } }` client (or `(apiKey) => client`). */
 export function _setAiForTests(fake) {
   testClient = fake;
 }
@@ -73,8 +81,10 @@ export function estimateTokens(text = '') {
   return Math.ceil(String(text).length / 3.5);
 }
 
-export function schedulerFor(model) {
-  return getScheduler(model, {
+export function schedulerFor(model, apiKey = env.LLM_API_KEY) {
+  const tag = keyTag(apiKey);
+  const bucket = tag === 'default' ? model : `${tag}:${model}`;
+  return getScheduler(bucket, {
     rpm: env.LLM_RPM,
     tpm: env.LLM_TPM,
     maxConcurrent: env.LLM_MAX_CONCURRENT,
@@ -90,25 +100,68 @@ export function thinkingConfigFor(model) {
   return undefined;
 }
 
-function chooseModel(requested) {
-  const candidates = getModelCandidates(requested);
-  let chosenIndex = 0;
+function resolveKeyPool({ apiKey, apiKeys, primaryKeyCount } = {}) {
+  if (Array.isArray(apiKeys) && apiKeys.length) {
+    const uniq = [...new Set(apiKeys.filter(Boolean))];
+    if (uniq.length) return { keys: uniq, primaryCount: primaryKeyCount ?? uniq.length };
+  }
+  if (apiKey !== undefined) {
+    return { keys: [apiKey], primaryCount: 1 };
+  }
+  const primary = getLlmApiKeys({ includeSpillover: false });
+  const all = getLlmApiKeys({ includeSpillover: true });
+  if (all.length) return { keys: all, primaryCount: primary.length || all.length };
+  return { keys: [env.LLM_API_KEY], primaryCount: 1 };
+}
 
-  for (let i = 0; i < candidates.length; i++) {
-    const m = candidates[i];
-    const sched = schedulerFor(m);
-    if (sched.blockedUntil && sched.blockedUntil > Date.now()) continue;
-    if (sched.isCoolingDown(1500)) continue;
-    chosenIndex = i;
-    break;
+function scoreCandidate(sched, isSpillover, orderTie) {
+  const s = sched.stats();
+  const wait = sched.estimateWaitMs();
+  const busy = s.inFlight >= env.LLM_MAX_CONCURRENT || wait > 0;
+  // Prefer un-throttled primary-pool keys first, then free spillover keys, then least-loaded
+  const tierPenalty = isSpillover ? (busy ? 10_000_000 : 100_000) : busy ? 500_000 : 0;
+  return tierPenalty + wait * 10 + s.queued * 5000 + s.inFlight * 1000 + s.requestsLastMinute * 10 + orderTie;
+}
+
+function chooseCandidates(requested, keyPoolOpts) {
+  const models = getModelCandidates(requested);
+  const { keys, primaryCount } = resolveKeyPool(keyPoolOpts);
+  const now = Date.now();
+  const startOffset = keys.length > 1 ? rrCursor++ % keys.length : 0;
+
+  const allPairs = [];
+  for (let mi = 0; mi < models.length; mi++) {
+    const m = models[mi];
+    const healthyForModel = [];
+    const fallbackForModel = [];
+    for (let i = 0; i < keys.length; i++) {
+      const idx = (i + startOffset) % keys.length;
+      const k = keys[idx];
+      const isSpillover = idx >= primaryCount;
+      const sched = schedulerFor(m, k);
+      const blocked = Boolean(sched.blockedUntil && sched.blockedUntil > now);
+      const cooling = sched.isCoolingDown(1500);
+      const entry = { model: m, apiKey: k, isSpillover, score: scoreCandidate(sched, isSpillover, i) };
+      if (!blocked && !cooling) healthyForModel.push(entry);
+      else if (!blocked) fallbackForModel.push(entry);
+    }
+    healthyForModel.sort((a, b) => a.score - b.score);
+    fallbackForModel.sort((a, b) => a.score - b.score);
+    allPairs.push(...healthyForModel, ...fallbackForModel);
+  }
+
+  // If every single pair was blocked, keep the primary pair so caller gets its fast-fail blockedError.
+  if (!allPairs.length) {
+    allPairs.push({ model: models[0], apiKey: keys[0], isSpillover: false, score: 0 });
   }
 
   return {
-    model: candidates[chosenIndex],
-    candidates,
-    candidateIndex: chosenIndex,
-    primary: candidates[0],
-    fallback: candidates[1] || candidates[0],
+    model: allPairs[0].model,
+    apiKey: allPairs[0].apiKey,
+    candidates: allPairs,
+    candidateIndex: 0,
+    primary: models[0],
+    fallback: models[1] || models[0],
   };
 }
 
@@ -150,15 +203,16 @@ export async function* generateStream({
   thinkingBudget, // undefined = automatic (off for flash), null = model default, number = tokens
   mediaResolution, // e.g. 'MEDIA_RESOLUTION_HIGH' for images where fine detail matters
   apiKey,
+  apiKeys,
+  primaryKeyCount,
 }) {
-  const ai = getAi(apiKey);
   const maxOut = maxOutputTokens || env.LLM_MAX_OUTPUT_TOKENS;
   const inTokens = estimateTokens(system) + estimateTokens(prompt) + extraTokens;
   const est = estimatedTokens ?? inTokens + Math.min(maxOut, Math.max(1500, Math.round(inTokens * 0.5)));
   const queueTimeout =
     queueTimeoutMs ?? (priority === PRIORITY.INTERACTIVE ? env.LLM_INTERACTIVE_QUEUE_TIMEOUT_MS : env.LLM_QUEUE_TIMEOUT_MS);
 
-  let picked = chooseModel(model);
+  let picked = chooseCandidates(model, { apiKey, apiKeys, primaryKeyCount });
   let useThinking = true;
   let useMedia = Boolean(mediaResolution);
   const maxAttempts = Math.max(env.LLM_MAX_RETRIES + 1, (picked.candidates?.length || 1) + 1);
@@ -166,7 +220,8 @@ export async function* generateStream({
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     meta.attempts = attempt + 1;
-    const sched = schedulerFor(picked.model);
+    const ai = getAi(picked.apiKey);
+    const sched = schedulerFor(picked.model, picked.apiKey);
 
     const eta = sched.estimateWaitMs();
     if (eta > 3000) onNotice?.({ type: 'waiting', waitMs: eta, model: picked.model });
@@ -192,7 +247,7 @@ export async function* generateStream({
     let retryDelay = 0;
 
     try {
-      logger.info({ model: picked.model, attempt: attempt + 1, estTokens: est, priority }, 'Gemini request');
+      logger.info({ model: picked.model, key: keyTag(picked.apiKey), attempt: attempt + 1, estTokens: est, priority }, 'Gemini request');
 
       const config = {
         systemInstruction: system,
@@ -247,6 +302,7 @@ export async function* generateStream({
       }
 
       meta.model = picked.model;
+      meta.keyTag = keyTag(picked.apiKey);
       meta.finishReason = finishReason || 'STOP';
       meta.usage = usage;
       return;
@@ -254,16 +310,17 @@ export async function* generateStream({
       const err = classifyError(rawErr, { timedOut, callerAborted: Boolean(signal?.aborted) });
       if (yielded) err.partial = true;
       meta.model = picked.model;
+      meta.keyTag = keyTag(picked.apiKey);
       meta.finishReason = finishReason || 'ERROR';
 
       logger.warn(
-        { model: picked.model, attempt: attempt + 1, code: err.code, status: err.status, partial: err.partial },
+        { model: picked.model, key: keyTag(picked.apiKey), attempt: attempt + 1, code: err.code, status: err.status, partial: err.partial },
         'Gemini request failed'
       );
 
       if (err.code === 'RATE_LIMITED') sched.penalize(err.retryAfterMs ?? 15000);
-      if (err.code === 'QUOTA_EXHAUSTED' || err.code === 'MODEL_NOT_FOUND') {
-        // Block this bucket so queued/new work fails fast. A fallback model has its own quota.
+      if (err.code === 'QUOTA_EXHAUSTED' || err.code === 'MODEL_NOT_FOUND' || err.code === 'AUTH_ERROR') {
+        // Block this (key, model) bucket so queued/new work fails over immediately.
         sched.blockDaily(err.code === 'MODEL_NOT_FOUND' ? 24 * 60 * 60 * 1000 : 60 * 60 * 1000, err);
       }
 
@@ -273,8 +330,21 @@ export async function* generateStream({
       // Never retry after text was already streamed - the caller must continue instead.
       if (err.partial) throw err;
 
-      const hasNextCandidate = Boolean(picked.candidates && picked.candidateIndex + 1 < picked.candidates.length);
-      const isSwitchableError = ['RATE_LIMITED', 'UPSTREAM_UNAVAILABLE', 'TIMEOUT', 'QUOTA_EXHAUSTED', 'MODEL_NOT_FOUND'].includes(err.code);
+      // Advance to the next unblocked candidate if one exists.
+      let nextIdx = (picked.candidateIndex || 0) + 1;
+      const now = Date.now();
+      while (nextIdx < picked.candidates.length) {
+        const c = picked.candidates[nextIdx];
+        const cSched = schedulerFor(c.model, c.apiKey);
+        if (cSched.blockedUntil && cSched.blockedUntil > now) {
+          nextIdx++;
+          continue;
+        }
+        break;
+      }
+
+      const hasNextCandidate = nextIdx < picked.candidates.length;
+      const isSwitchableError = ['RATE_LIMITED', 'UPSTREAM_UNAVAILABLE', 'TIMEOUT', 'QUOTA_EXHAUSTED', 'MODEL_NOT_FOUND', 'AUTH_ERROR'].includes(err.code);
       const canSwitch = hasNextCandidate && isSwitchableError;
 
       const retryable = err.retryable || canSwitch;
@@ -282,14 +352,27 @@ export async function* generateStream({
 
       if (canSwitch) {
         const fromModel = picked.model;
-        picked.candidateIndex = (picked.candidateIndex || 0) + 1;
-        picked.model = picked.candidates[picked.candidateIndex];
-        retryDelay = 200; // different model quota bucket: no need to wait out the primary's cooldown
+        const fromKey = picked.apiKey;
+        picked.candidateIndex = nextIdx;
+        picked.model = picked.candidates[nextIdx].model;
+        picked.apiKey = picked.candidates[nextIdx].apiKey;
+        retryDelay = picked.apiKey !== fromKey ? 50 : 200;
         logger.warn(
-          { from: fromModel, to: picked.model, code: err.code, remaining: picked.candidates.length - picked.candidateIndex },
-          'Dynamically switched to next model candidate in cascade'
+          {
+            fromModel,
+            toModel: picked.model,
+            fromKey: keyTag(fromKey),
+            toKey: keyTag(picked.apiKey),
+            code: err.code,
+            remaining: picked.candidates.length - picked.candidateIndex,
+          },
+          'Dynamically switched to next Gemini key/model candidate'
         );
-        onNotice?.({ type: 'model_fallback', from: fromModel, to: picked.model, reason: err.code });
+        if (picked.model !== fromModel) {
+          onNotice?.({ type: 'model_fallback', from: fromModel, to: picked.model, reason: err.code });
+        } else {
+          onNotice?.({ type: 'key_failover', model: picked.model, reason: err.code });
+        }
       } else {
         retryDelay = backoffDelayMs(attempt, err.retryAfterMs);
       }

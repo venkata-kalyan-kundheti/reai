@@ -84,6 +84,13 @@ describe('tiling', () => {
       { textBlocks: [{ text: 'same  line', rect: { x: 0.1, y: 0.505, w: 0.5, h: 0.03 } }, { text: 'Other', rect: { x: 0.1, y: 0.8, w: 0.5, h: 0.03 } }], regions: [] },
     ]);
     expect(merged.textBlocks.map((b) => b.text)).toEqual(['Same line', 'Other']);
+
+    const fuzzy = mergeTileResults([
+      { textBlocks: [], regions: [{ label: 'MUX', confidence: 'low', rect: { x: 0.2, y: 0.2, w: 0.1, h: 0.1 } }] },
+      { textBlocks: [], regions: [{ label: 'Multiplexer (MUX)', confidence: 'high', description: 'Selects branch or PC+4', rect: { x: 0.205, y: 0.202, w: 0.1, h: 0.1 } }] },
+    ]);
+    expect(fuzzy.regions).toHaveLength(1);
+    expect(fuzzy.regions[0].label).toBe('Multiplexer (MUX)');
   });
 
   it('reads a tall image slice by slice and merges the result', async () => {
@@ -159,6 +166,12 @@ describe('region quality helpers', () => {
     expect(out[0].rect.x + out[0].rect.w / 2).toBeCloseTo(0.55, 5);
     expect(out[0].rect.w).toBe(0.1); // same size
     expect(out[1].snapped).toBeUndefined(); // label already inside its box
+
+    const partialSnap = snapRegionsToText([r('Register File', 0.05, 0.05)], [
+      { type: 'paragraph', text: 'Figure 2: Register File Unit', bbox: { x: 0.6, y: 0.6, w: 0.15, h: 0.03 } },
+    ]);
+    expect(partialSnap[0].snapped).toBe(true);
+    expect(partialSnap[0].rect.x + partialSnap[0].rect.w / 2).toBeCloseTo(0.675, 5);
   });
 });
 

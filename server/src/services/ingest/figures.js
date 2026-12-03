@@ -94,3 +94,36 @@ export async function renderPageJpeg(pdf, pageNumber, { scale = 1.6, maxSide = 1
 
   return { buffer: canvas.toBuffer('image/jpeg', quality), mimeType: 'image/jpeg', width: canvas.width, height: canvas.height };
 }
+
+/**
+ * Render a normalized [0,1] crop rectangle from a PDF page at high vector scale so small diagram labels stay crisp.
+ */
+export async function renderPageClipJpeg(pdf, pageNumber, rect, { maxSide = 1800, maxScale = 4.0, quality = 90 } = {}) {
+  const canvasMod = await loadCanvas();
+  if (!canvasMod) throw new Error('CANVAS_UNAVAILABLE');
+
+  const page = await pdf.getPage(pageNumber);
+  const base = page.getViewport({ scale: 1 });
+  const cx = Math.max(0, Math.min(1, rect.x)) * base.width;
+  const cy = Math.max(0, Math.min(1, rect.y)) * base.height;
+  const cw = Math.max(8, Math.min(1 - Math.max(0, rect.x), rect.w) * base.width);
+  const ch = Math.max(8, Math.min(1 - Math.max(0, rect.y), rect.h) * base.height);
+
+  const scale = Math.min(maxScale, Math.max(1.8, maxSide / Math.max(cw, ch)));
+  const viewport = page.getViewport({
+    scale,
+    offsetX: -cx * scale,
+    offsetY: -cy * scale,
+  });
+
+  const width = Math.max(16, Math.ceil(cw * scale));
+  const height = Math.max(16, Math.ceil(ch * scale));
+  const canvas = canvasMod.createCanvas(width, height);
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, width, height);
+  await page.render({ canvasContext: ctx, viewport }).promise;
+  page.cleanup();
+
+  return { buffer: canvas.toBuffer('image/jpeg', quality), mimeType: 'image/jpeg', width, height };
+}

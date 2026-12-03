@@ -7,76 +7,193 @@ import { resolveStoragePath, saveBuffer } from '../storage/index.js';
 import { getVisionProvider } from '../vision/index.js';
 import { normalizeRegions, regionToChunk } from '../vision/regions.js';
 import { classifyError, USER_MESSAGES } from '../llm/errors.js';
-import { normalizeImage, MAX_SIDE } from './imagePrep.js';
-import { planTiles, planGrid, mapRectFromTile, mergeTileResults } from './imageTiles.js';
+import { normalizeImage, prepareHighResForVision, MAX_SIDE } from './imagePrep.js';
+import { planTiles, planGrid, planComplexCrops, mapRectFromTile, mergeTileResults, mergeStageWithCrops } from './imageTiles.js';
 import { refineAnalysis } from '../vision/refine.js';
-import { env } from '../../config/env.js';
+import { enrichWithArrowPass } from '../vision/arrows.js';
+import { env, getVisionApiKeys } from '../../config/env.js';
 import { loadCanvas } from './figures.js';
 import { chunkId } from '../../utils/ids.js';
+import { mapLimit } from '../../utils/asyncLimit.js';
+import { iou } from '../vision/regions.js';
 
-/** Crop a normalized tile out of the image and return it as JPEG. */
-async function cropTile(buffer, tile) {
+/** Crop a normalized tile out of the image at crisp resolution (PNG for diagrams, JPEG for huge/photo crops). */
+async function cropTile(buffer, tile, preferPng = true) {
   const { loadImage, createCanvas } = await loadCanvas();
   const img = await loadImage(buffer);
   const sx = Math.round(tile.x * img.width);
   const sy = Math.round(tile.y * img.height);
   const sw = Math.max(1, Math.round(tile.w * img.width));
   const sh = Math.max(1, Math.round(tile.h * img.height));
-  const canvas = createCanvas(sw, sh);
+  // Gently upscale small crops so tiny component labels remain sharp for the vision model.
+  const minTarget = 1100;
+  const maxTarget = 2200;
+  const long = Math.max(sw, sh);
+  const scale = long < minTarget ? Math.min(2, minTarget / long) : long > maxTarget ? maxTarget / long : 1;
+  const cw = Math.max(1, Math.round(sw * scale));
+  const ch = Math.max(1, Math.round(sh * scale));
+
+  const canvas = createCanvas(cw, ch);
   const ctx = canvas.getContext('2d');
   ctx.fillStyle = '#fff';
-  ctx.fillRect(0, 0, sw, sh);
-  ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
-  return canvas.toBuffer('image/jpeg', 88);
+  ctx.fillRect(0, 0, cw, ch);
+  ctx.drawImage(img, sx, sy, sw, sh, 0, 0, cw, ch);
+  if (preferPng && cw * ch <= 2_500_000) {
+    return { buffer: canvas.toBuffer('image/png'), mimeType: 'image/png', width: cw, height: ch };
+  }
+  return { buffer: canvas.toBuffer('image/jpeg', 92), mimeType: 'image/jpeg', width: cw, height: ch };
 }
 
-/** Many parts, or many unsure parts: one pass at this resolution was probably not enough. */
+function isClippedAtCutBorder(rect, tile) {
+  const eps = 0.008;
+  if (tile.x > 0.001 && rect.x < eps) return true;
+  if (tile.y > 0.001 && rect.y < eps) return true;
+  if (tile.x + tile.w < 0.999 && rect.x + rect.w > 1 - eps) return true;
+  if (tile.y + tile.h < 0.999 && rect.y + rect.h > 1 - eps) return true;
+  return false;
+}
+
+/** Many parts, complex subregions, or many unsure parts: one pass at whole-page resolution was not enough. */
 export function looksDense(result) {
   const { regions, textBlocks } = result;
   const low = regions.filter((r) => r.confidence === 'low').length;
-  return regions.length >= 10 || textBlocks.length >= 18 || (regions.length >= 4 && low / regions.length >= 0.3);
+  const hasComplexContainer = regions.some((r) => r.is_complex || r.isComplex);
+  return hasComplexContainer || regions.length >= 10 || textBlocks.length >= 18 || (regions.length >= 4 && low / regions.length >= 0.3);
 }
 
-async function readTiles({ provider, buffer, tiles }) {
-  const results = [];
-  for (let i = 0; i < tiles.length; i++) {
-    const tile = tiles[i];
+function looksUltraDenseTile(result) {
+  const regions = result?.regions || [];
+  const low = regions.filter((r) => r.confidence === 'low').length;
+  return regions.length >= 16 || (regions.length >= 6 && low / regions.length >= 0.35);
+}
+
+async function readTiles({ provider, buffer, mimeType = 'image/jpeg', tiles, maxDepth = 1, sourceWidth = 0, sourceHeight = 0 }) {
+  const poolSize = getVisionApiKeys({ includeSpillover: true }).length;
+  const concurrency = Math.min(tiles.length, Math.max(2, poolSize || 2));
+  const preferPng = mimeType === 'image/png';
+  const results = await mapLimit(tiles, concurrency, async (tile, i) => {
+    const cropped = await cropTile(buffer, tile, preferPng);
     const part = await provider.analyzeImage({
-      imageBuffer: await cropTile(buffer, tile),
-      mimeType: 'image/jpeg',
+      imageBuffer: cropped.buffer,
+      mimeType: cropped.mimeType,
       tile: { index: i, count: tiles.length },
+      cropContext: tile.cropContext || null,
     });
-    results.push({
-      textBlocks: part.textBlocks.map((b) => ({ ...b, rect: mapRectFromTile(b.rect, tile) })),
-      regions: part.regions.map((r) => ({ ...r, rect: mapRectFromTile(r.rect, tile) })),
-    });
-  }
+
+    // Recursive zoom: if a crop is still very dense and covers enough native pixels, split into 2x2 sub-crops.
+    const nativeW = sourceWidth ? tile.w * sourceWidth : cropped.width;
+    const nativeH = sourceHeight ? tile.h * sourceHeight : cropped.height;
+    if (maxDepth > 0 && nativeW >= 500 && nativeH >= 500 && looksUltraDenseTile(part)) {
+      try {
+        const subTiles = planGrid(2, 2, 0.18).map((sub) => ({
+          ...mapRectFromTile(sub, tile),
+          cropContext: tile.cropContext,
+        }));
+        const subMerged = await readTiles({
+          provider,
+          buffer,
+          mimeType,
+          tiles: subTiles,
+          maxDepth: maxDepth - 1,
+          sourceWidth,
+          sourceHeight,
+        });
+        const mappedFirst = {
+          textBlocks: (part.textBlocks || []).map((b) => ({ ...b, rect: mapRectFromTile(b.rect, tile) })),
+          regions: (part.regions || []).map((r) => ({ ...r, rect: mapRectFromTile(r.rect, tile) })),
+        };
+        if ((subMerged.regions.length + subMerged.textBlocks.length) >= (part.regions.length + part.textBlocks.length) * 0.75) {
+          return mergeGlobalContainers(mappedFirst, subMerged);
+        }
+      } catch {
+        // fallback cleanly to this tile's result
+      }
+    }
+
+    return {
+      textBlocks: (part.textBlocks || []).map((b) => ({
+        ...b,
+        clippedFromEdge: isClippedAtCutBorder(b.rect, tile),
+        rect: mapRectFromTile(b.rect, tile),
+      })),
+      regions: (part.regions || []).map((r) => ({
+        ...r,
+        clippedFromEdge: isClippedAtCutBorder(r.rect, tile),
+        rect: mapRectFromTile(r.rect, tile),
+      })),
+    };
+  });
   return mergeTileResults(results);
 }
 
+function mergeGlobalContainers(first, tiled) {
+  const outer = (first.regions || []).filter((r) => {
+    const isContainer = r.role === 'container' || r.role === 'stage' || r.role === 'diagram' || r.role === 'table' || (r.rect && r.rect.w * r.rect.h >= 0.08);
+    if (!isContainer || !r.rect) return false;
+    return !tiled.regions.some((t) => iou(t.rect, r.rect) >= 0.5);
+  });
+  return outer.length ? { textBlocks: tiled.textBlocks, regions: [...outer, ...tiled.regions] } : tiled;
+}
+
 /**
- * Read the whole image. Very tall/wide images go in overlapping slices; a dense image that the first pass
- * struggled with is read again as a 2x2 grid (each tile is seen at about twice the resolution), and the tiled
- * result is used when it found at least as much as the first pass.
+ * Read the whole image. Stage 1 captures page-level structure & complex subregions; if dense or containing
+ * complex diagrams/containers, Stage 2 crops those regions from the high-res buffer (or falls back to an
+ * overlapping grid) so small components and arrows are read at full detail.
  */
-export async function analyzeWholeImage({ provider, buffer, mimeType, width, height, denseRetry = env.VISION_DENSE_RETRY }) {
+export async function analyzeWholeImage({
+  provider,
+  buffer,
+  cropBuffer = buffer,
+  mimeType,
+  width,
+  height,
+  cropWidth = width,
+  cropHeight = height,
+  denseRetry = env.VISION_DENSE_RETRY,
+}) {
   const tiles = planTiles(width, height);
-  if (tiles.length > 1) return readTiles({ provider, buffer, tiles });
+  if (tiles.length > 1) {
+    return readTiles({ provider, buffer: cropBuffer, mimeType, tiles, maxDepth: 1, sourceWidth: cropWidth, sourceHeight: cropHeight });
+  }
 
   const first = await provider.analyzeImage({ imageBuffer: buffer, mimeType, tile: { index: 0, count: 1 } });
   if (!denseRetry || width * height < 600 * 600 || !looksDense(first)) return first;
 
   try {
-    const tiled = await readTiles({ provider, buffer, tiles: planGrid(2, 2, 0.15) });
+    const plan = planComplexCrops(first, cropWidth, cropHeight);
+    if (plan.mode === 'crops' && plan.tiles.length > 0) {
+      const cropped = await readTiles({
+        provider,
+        buffer: cropBuffer,
+        mimeType,
+        tiles: plan.tiles,
+        maxDepth: 1,
+        sourceWidth: cropWidth,
+        sourceHeight: cropHeight,
+      });
+      const merged = mergeStageWithCrops(first, [cropped]);
+      const found = (r) => r.regions.length + r.textBlocks.length;
+      return found(merged) >= found(first) ? merged : first;
+    }
+
+    const tiled = await readTiles({
+      provider,
+      buffer: cropBuffer,
+      mimeType,
+      tiles: plan.tiles,
+      maxDepth: 1,
+      sourceWidth: cropWidth,
+      sourceHeight: cropHeight,
+    });
     const found = (r) => r.regions.length + r.textBlocks.length;
-    return found(tiled) >= found(first) * 0.7 ? tiled : first;
+    return found(tiled) >= found(first) * 0.7 ? mergeGlobalContainers(first, tiled) : first;
   } catch {
     return first; // rate limit etc. while retrying: the first pass is still good
   }
 }
 
 /**
- * Pipeline for an uploaded image: normalise -> read with the vision model -> store as chunks.
+ * Pipeline for an uploaded image: normalise -> Stage 1 layout/vision -> Stage 2 high-res crops -> refine -> store chunks.
  * An image is a ONE-page document, so everything downstream (highlighting, linking, generation,
  * Ask, walkthrough) works unchanged on the same normalized 0-1 coordinates.
  */
@@ -89,8 +206,11 @@ export async function runImagePipeline(documentId) {
     const originalPath = resolveStoragePath(doc.storageKey);
     const original = await fs.readFile(originalPath);
     const image = await normalizeImage(original);
+    const highRes = Math.max(image.originalWidth, image.originalHeight) > MAX_SIDE
+      ? await prepareHighResForVision(original)
+      : image;
 
-    // The normalised copy is the only copy we keep: it is what the user sees AND what the model sees.
+    // The normalised copy is the display copy we keep; Stage 2 crops & pixel refinement use highRes when larger.
     const storageKey = await saveBuffer(image.buffer, doc._id, `image.${image.ext}`);
     if (resolveStoragePath(storageKey) !== originalPath) await fs.unlink(originalPath).catch(() => {});
 
@@ -98,13 +218,24 @@ export async function runImagePipeline(documentId) {
     const analysis = await analyzeWholeImage({
       provider,
       buffer: image.buffer,
+      cropBuffer: highRes.buffer,
       mimeType: image.mimeType,
       width: image.width,
       height: image.height,
+      cropWidth: highRes.width,
+      cropHeight: highRes.height,
     });
 
-    // Snap the model's boxes onto the real shapes / text pixels of THIS image.
-    const { textBlocks, regions: rawRegions } = env.VISION_REFINE ? await refineAnalysis(image.buffer, analysis) : analysis;
+    // Snap the model's boxes onto the real shapes / text pixels using the sharpest buffer available.
+    const { textBlocks, regions: refinedRegions } = env.VISION_REFINE ? await refineAnalysis(highRes.buffer, analysis) : analysis;
+
+    // Dedicated Stage 3 arrow & highlight-shape verification pass (uses ARROW_API_KEY when set).
+    const rawRegions = await enrichWithArrowPass({
+      provider,
+      imageBuffer: highRes.buffer,
+      regions: refinedRegions,
+      logger,
+    });
 
     // text blocks in reading order (top to bottom, then left to right)
     const blocks = [...textBlocks].sort((a, b) => a.rect.y - b.rect.y || a.rect.x - b.rect.x);

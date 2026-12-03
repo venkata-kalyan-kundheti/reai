@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { PanelGroup, Panel, PanelResizeHandle } from 'react-resizable-panels';
 import { useViewStore } from '../../store/useViewStore.js';
 import { EdgeTab } from './EdgeTab.jsx';
@@ -6,6 +6,20 @@ import { EdgeTab } from './EdgeTab.jsx';
 export function SplitLayout({ pdfPanel, aiPanel }) {
   const { leftPane, collapsedPane, setCollapsedPane } = useViewStore();
   const panelGroupRef = useRef(null);
+  const prevCollapsedRef = useRef(collapsedPane);
+
+  useEffect(() => {
+    if (prevCollapsedRef.current !== null && collapsedPane === null) {
+      requestAnimationFrame(() => {
+        try {
+          panelGroupRef.current?.setLayout([50, 50]);
+        } catch {
+          // Ignore if panel group hasn't finished registering both panels yet
+        }
+      });
+    }
+    prevCollapsedRef.current = collapsedPane;
+  }, [collapsedPane]);
 
   const leftContent = leftPane === 'pdf' ? pdfPanel : aiPanel;
   const rightContent = leftPane === 'pdf' ? aiPanel : pdfPanel;
@@ -23,7 +37,7 @@ export function SplitLayout({ pdfPanel, aiPanel }) {
 
       <PanelGroup direction="horizontal" ref={panelGroupRef}>
         {collapsedPane !== 'left' && (
-          <Panel id="left-panel" defaultSize={50} minSize={25}>
+          <Panel id="left-panel" order={1} defaultSize={50} minSize={25}>
             <div className="panel-wrapper">{leftContent}</div>
           </Panel>
         )}
@@ -31,7 +45,7 @@ export function SplitLayout({ pdfPanel, aiPanel }) {
         {collapsedPane === null && <PanelResizeHandle className="resize-handle" />}
 
         {collapsedPane !== 'right' && (
-          <Panel id="right-panel" defaultSize={50} minSize={25}>
+          <Panel id="right-panel" order={2} defaultSize={50} minSize={25}>
             <div className="panel-wrapper">{rightContent}</div>
           </Panel>
         )}

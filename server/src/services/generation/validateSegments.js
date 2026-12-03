@@ -1,10 +1,10 @@
 import { segmentId } from '../../utils/ids.js';
 import { computeConfidence } from './confidence.js';
 
-export function prepareSegment(rawSegment, order, chunkMap, { idFn = segmentId, section } = {}) {
+export function prepareSegment(rawSegment, order, chunkMap, { idFn = segmentId, section, level, mode } = {}) {
   const sources = (rawSegment.sources || []).filter((sId) => chunkMap.has(sId));
   const citedChunks = sources.map((sId) => chunkMap.get(sId));
-  const confidence = computeConfidence(rawSegment.text, citedChunks);
+  const confidence = computeConfidence(rawSegment.text, citedChunks, { level, mode });
 
   return {
     segmentId: idFn(order),

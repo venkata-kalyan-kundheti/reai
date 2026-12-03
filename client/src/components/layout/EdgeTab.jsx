@@ -2,14 +2,18 @@ import React from 'react';
 
 export function EdgeTab({ side = 'left', label, onClick }) {
   return (
-    <div
+    <button
+      type="button"
       className={`edge-tab ${side === 'left' ? 'edge-tab-left' : 'edge-tab-right'}`}
       onClick={onClick}
-      role="button"
-      tabIndex={0}
+      title={label}
+      aria-label={label}
     >
+      <span className="edge-tab-arrow" aria-hidden="true">
+        {side === 'left' ? '»' : '«'}
+      </span>
       <span>{label}</span>
-    </div>
+    </button>
   );
 }
 

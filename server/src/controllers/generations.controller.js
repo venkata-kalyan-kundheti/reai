@@ -14,6 +14,23 @@ function sse(res, type, data) {
   res.write(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`);
 }
 
+async function loadDocumentFollowups(documentId, ownerGuestId) {
+  const gens = await Generation.find({ documentId, ownerGuestId })
+    .select('_id level goal followups')
+    .lean();
+  const seen = new Set();
+  const all = [];
+  for (const g of gens) {
+    for (const f of g.followups || []) {
+      if (!f?.followupId || seen.has(f.followupId)) continue;
+      seen.add(f.followupId);
+      all.push({ ...f, generationId: String(g._id), level: g.level, goal: g.goal });
+    }
+  }
+  all.sort((a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0));
+  return all;
+}
+
 export async function createGeneration(req, res) {
   const { documentId, level, goal, question } = createGenerationSchema.parse(req.body);
 
@@ -29,16 +46,19 @@ export async function createGeneration(req, res) {
   const figureSuffix = doc.visionStatus === 'done' && doc.regionCount > 0 ? ':fig' : '';
   const cacheKey = `${level}:${goal}:${cleanQuestion}${figureSuffix}`;
 
-  const existing = await Generation.findOne({ documentId: doc._id, cacheKey });
+  const [existing, documentFollowups] = await Promise.all([
+    Generation.findOne({ documentId: doc._id, cacheKey }),
+    loadDocumentFollowups(doc._id, req.guestId),
+  ]);
 
   if (existing) {
     const running = runner.isActive(existing._id);
 
     if (existing.status === 'done' && existing.provider === env.LLM_PROVIDER && existing.segments?.length > 0) {
-      return res.status(200).json({ generation: existing, cached: true });
+      return res.status(200).json({ generation: existing, documentFollowups, cached: true });
     }
     if ((existing.status === 'pending' || existing.status === 'streaming') && running) {
-      return res.status(202).json({ generation: existing, cached: false });
+      return res.status(202).json({ generation: existing, documentFollowups, cached: false });
     }
 
     // Failed, interrupted (server restart) or produced by another provider.
@@ -58,7 +78,7 @@ export async function createGeneration(req, res) {
       existing.errorMessage = undefined;
       await existing.save();
       startGeneration(existing, { resume: true });
-      return res.status(202).json({ generation: existing, cached: false, resumed: true });
+      return res.status(202).json({ generation: existing, documentFollowups, cached: false, resumed: true });
     }
 
     Object.assign(existing, {
@@ -82,7 +102,7 @@ export async function createGeneration(req, res) {
     });
     await existing.save();
     startGeneration(existing);
-    return res.status(202).json({ generation: existing, cached: false });
+    return res.status(202).json({ generation: existing, documentFollowups, cached: false });
   }
 
   consumeGuestQuota(req.guestId, 'generation', env.GENERATIONS_PER_10_MIN);
@@ -104,7 +124,7 @@ export async function createGeneration(req, res) {
 
   runner.cancelOthers(doc._id, req.guestId, gen._id);
   startGeneration(gen);
-  res.status(202).json({ generation: gen, cached: false });
+  res.status(202).json({ generation: gen, documentFollowups, cached: false });
 }
 
 export async function getGeneration(req, res) {
@@ -114,7 +134,8 @@ export async function getGeneration(req, res) {
   const generation = await Generation.findOne({ _id: id, ownerGuestId: req.guestId }).lean();
   if (!generation) throw new HttpError(404, 'GENERATION_NOT_FOUND', 'Generation not found');
 
-  res.json({ generation });
+  const documentFollowups = await loadDocumentFollowups(generation.documentId, req.guestId);
+  res.json({ generation, documentFollowups });
 }
 
 export async function streamGeneration(req, res) {

@@ -1,4 +1,4 @@
-import { env } from '../../config/env.js';
+import { env, getVisionApiKeys, getArrowApiKeys } from '../../config/env.js';
 import { generateStream, PRIORITY } from '../llm/geminiProvider.js';
 import { classifyError } from '../llm/errors.js';
 import { boxToRect } from './regions.js';
@@ -6,6 +6,8 @@ import { boxToRect } from './regions.js';
 const REGION_ITEM = {
   type: 'OBJECT',
   properties: {
+    id: { type: 'STRING' },
+    parent_id: { type: 'STRING' },
     figure: { type: 'STRING' },
     label: { type: 'STRING' },
     role: { type: 'STRING' },
@@ -13,6 +15,7 @@ const REGION_ITEM = {
     seq: { type: 'INTEGER' },
     next: { type: 'ARRAY', items: { type: 'STRING' } },
     confidence: { type: 'STRING' },
+    is_complex: { type: 'BOOLEAN' },
     shape_type: { type: 'STRING' },
     box_2d: { type: 'ARRAY', items: { type: 'INTEGER' } },
   },
@@ -45,29 +48,29 @@ const IMAGE_SCHEMA = {
   required: ['text_blocks', 'regions'],
 };
 
-const PART_RULES = `For every meaningful part of every figure/diagram return one region:
-- figure: short name of the overall diagram or figure (e.g. "CPU Architecture", "Fetch Phase").
-- label: exact text on or name of that part (e.g. "Register File", "ALU", "Hazard Detection Unit", "PC", "Data Memory", "MUX", "Sign Extend", "Forwarding Unit").
-- role: one of node, unit, edge, bus, label, control_signal, stage, container, legend, series, cell, region.
-- description: clear concise sentence on what this part is and what it does (e.g. "Performs arithmetic and logic operations", "Multiplexer selecting between PC+4 and branch target").
-- seq: the execution/flow step number if the figure shows a sequence or flow (1 = first step, e.g. Fetch/PC -> 2 = Decode -> 3 = Execute -> ...), otherwise 0.
-- next: the exact labels of the parts or units that this part sends data or control lines TO (empty if none).
-- confidence: "low" if blurry or uncertain, otherwise "high".
-- shape_type: one of "rect", "trapezoid", "triangle", "diamond", "circle", "oval", "arrow", "irregular". Describes the drawn shape of this component so the renderer can highlight it accurately.
+const PART_RULES = `For every meaningful part of every figure/diagram/table return one region:
+- id: short unique local ID for this part (e.g. "c1", "n1", "n2", "e1"). Use unique IDs even when multiple boxes share the same label.
+- parent_id: the "id" of the outer container, swimlane, stage, or diagram region that encloses this part (empty if top-level).
+- figure: short name of the overall diagram or figure (e.g. "Order Workflow", "CPU Architecture").
+- label: exact text on or name of that part (e.g. "Register File", "ALU", "Validate Input", "Decision", "MUX").
+- role: one of node, unit, edge, bus, label, control_signal, stage, container, diagram, table, legend, series, cell, region.
+- description: clear concise sentence on what this part is, its inputs/outputs, and what it does.
+- seq: the execution/flow step number if the figure shows a sequence or flow (1 = first step -> 2 -> 3 ...), otherwise 0.
+- next: array of target "id"s (preferred) or exact labels of the parts this component sends data/control/workflow flow TO (empty if none).
+- confidence: "low" if small, blurry, crowded, or uncertain, otherwise "high".
+- is_complex: true ONLY on containers, stages, swimlanes, or diagrams that pack many internal sub-components or fine unreadable text needing a zoomed crop.
+- shape_type: one of "rect", "diamond", "circle", "oval", "hexagon", "parallelogram", "cylinder", "trapezoid", "triangle", "arrow", "irregular". Match the drawn shape of this component so the renderer highlights its true geometry.
 - box_2d: [ymin, xmin, ymax, xmax], integers from 0 to 1000, where (0,0) is top-left corner, y is vertical, x is horizontal.
 
 CRITICAL DETECTION RULES:
-1. DETECT EVERY COMPONENT: Do not stop at outer sections or stages. If there are outer containers or stages (e.g. "ID Instruction Decode", "EX Execute"), detect the stage container AND ALSO detect EVERY individual functional block, sub-unit, multiplexer (MUX), register, ALU, logic block, memory element, and control unit INSIDE it!
-2. DETECT FLOW & SIGNALS: Detect key connecting buses, data paths, forwarding paths, feedback loops, and labeled control signals.
+1. DETECT EVERY COMPONENT & SUBREGION: Do not stop at outer swimlanes, phases, or stages. Detect the outer container/stage/diagram (with is_complex=true if dense) AND ALSO detect EVERY individual box, decision diamond, pill, database cylinder, icon, sub-unit, multiplexer (MUX), register, ALU, and control unit INSIDE it!
+2. DETECT EVERY FLOW & EDGE: Detect connecting arrows, data paths, decision branches ("Yes"/"No"), feedback loops, forwarding paths, and labeled control signals as "edge" / "bus" / "control_signal" with shape_type="arrow".
 3. PRECISE BOUNDING:
-   - Each box_2d must tightly frame the VISIBLE DRAWN BORDER of the component, not the imagined conceptual area.
-   - For labeled components (boxes with text inside): the box should match the drawn rectangle/shape outline exactly.
-   - For MUX wedges/triangles: frame the actual triangular shape from apex to base.
-   - For ALU V-shapes: frame from the top inputs to the bottom output point.
-   - For arrows/wires: frame the ENTIRE arrow from tail to head, including any labels attached to it.
-   - NEVER extend a box to include whitespace or neighboring components.
-   - When two components share a border, each box stops at the shared line — do NOT let them overlap.
-Return at most 60 regions so all parts are covered.`;
+   - Each box_2d must tightly frame the VISIBLE DRAWN BORDER of the component, not the whitespace around it.
+   - For diamonds, ovals, hexagons, triangles/wedges, and ALU shapes: tightly enclose the full drawn outline from tip to tip.
+   - For arrows/wires: frame the ENTIRE arrow path from tail to arrowhead (including bend points and edge label).
+   - When two components share a border, stop each box at the shared line without spilling into the neighbor.
+Return up to 120 regions so no component or arrow is omitted.`;
 
 const IMAGE_SYSTEM = `You are analyzing an image document: a screenshot, slide, technical diagram, CPU/hardware architecture, flowchart, workflow, circuit, table, or chart.
 Identify what the overall image is and extract all its components with high accuracy.
@@ -87,22 +90,108 @@ const SYSTEM = `You analyse ONE page image from a document and locate its diagra
 ${PART_RULES}
 Rules: only return parts of figures, never ordinary paragraphs of body text. If the page has no figure, return {"regions": []}.`;
 
+function formatSpatialHints(textChunks = [], textHints = []) {
+  if (Array.isArray(textChunks) && textChunks.length) {
+    const lines = textChunks
+      .map((c) => {
+        const snippet = String(c.text || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+        if (!snippet) return null;
+        if (c.bbox) {
+          const b = c.bbox;
+          const box = [
+            Math.round(b.y * 1000),
+            Math.round(b.x * 1000),
+            Math.round((b.y + b.h) * 1000),
+            Math.round((b.x + b.w) * 1000),
+          ];
+          return `[${box.join(',')}] ${snippet}`;
+        }
+        return snippet;
+      })
+      .filter(Boolean);
+    if (lines.length) {
+      return `Text found on this page with [ymin,xmin,ymax,xmax] 0-1000 positions (use both text and coordinates to anchor diagram boxes):\n${lines.join('\n').slice(0, 2400)}`;
+    }
+  }
+  return textHints.length
+    ? `Text found on this page (use it to read labels exactly):\n${textHints.join('\n').slice(0, 2000)}`
+    : 'No text layer information is available for this page.';
+}
+
+/** Extract complete objects from a truncated array slice like `"regions":[{...},{...` */
+function extractCompleteObjects(raw, arrayKey) {
+  const keyMatch = new RegExp(`"${arrayKey}"\\s*:\\s*\\[`).exec(raw);
+  if (!keyMatch) return [];
+  const items = [];
+  let i = keyMatch.index + keyMatch[0].length;
+  let depth = 0;
+  let inStr = false;
+  let esc = false;
+  let objStart = -1;
+
+  for (; i < raw.length; i++) {
+    const ch = raw[i];
+    if (inStr) {
+      if (esc) { esc = false; continue; }
+      if (ch === '\\') { esc = true; continue; }
+      if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') { inStr = true; continue; }
+    if (ch === ']' && depth === 0) break;
+    if (ch === '{') {
+      if (depth === 0) objStart = i;
+      depth++;
+    } else if (ch === '}') {
+      depth--;
+      if (depth === 0 && objStart >= 0) {
+        try {
+          items.push(JSON.parse(raw.slice(objStart, i + 1)));
+        } catch {
+          // ignore partial/invalid object
+        }
+        objStart = -1;
+      }
+    }
+  }
+  return items;
+}
+
+function parseJson(text) {
+  const cleaned = text.replace(/^```json\s*|```$/g, '').trim();
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    const regions = extractCompleteObjects(cleaned, 'regions');
+    const text_blocks = extractCompleteObjects(cleaned, 'text_blocks');
+    if (regions.length || text_blocks.length) {
+      return { text_blocks, regions };
+    }
+    throw classifyError(Object.assign(new Error('Vision model returned invalid JSON'), { status: 502 }));
+  }
+}
+
 /**
  * @returns {Promise<Array>} raw regions (see regions.js#normalizeRegions)
  */
-export async function extractRegions({ imageBuffer, mimeType = 'image/jpeg', page, textHints = [], signal, onNotice }) {
-  const hint = textHints.length
-    ? `Text found on this page (use it to read labels exactly):\n${textHints.join('\n').slice(0, 1800)}`
-    : 'No text layer information is available for this page.';
+export async function extractRegions({ imageBuffer, mimeType = 'image/jpeg', page, textHints = [], textChunks = [], cropContext = null, signal, onNotice }) {
+  const hint = formatSpatialHints(textChunks, textHints);
+  const primaryVisionKeys = getVisionApiKeys({ includeSpillover: false });
+  const allVisionKeys = getVisionApiKeys({ includeSpillover: true });
+  const cropNote = cropContext
+    ? ` You are inspecting a HIGH-RESOLUTION ZOOMED CROP of "${cropContext.label || 'complex diagram'}"${cropContext.figure ? ` (figure: ${cropContext.figure})` : ''}. Extract EVERY small block, decision node, label, icon, and connecting arrow visible inside this crop.`
+    : '';
 
   const stream = generateStream({
     system: SYSTEM,
-    prompt: `Page ${page}. ${hint}\n\nReturn the JSON now.`,
+    prompt: `Page ${page}.${cropNote} ${hint}\n\nReturn the JSON now.`,
     model: env.VISION_MODEL || env.LLM_MODEL,
     apiKey: env.VISION_API_KEY || env.LLM_API_KEY,
+    apiKeys: allVisionKeys.length ? allVisionKeys : undefined,
+    primaryKeyCount: primaryVisionKeys.length || undefined,
     parts: [{ inlineData: { mimeType, data: imageBuffer.toString('base64') } }],
-    extraTokens: 1500, // an image costs roughly this much input
-    maxOutputTokens: 8192,
+    extraTokens: 1800,
+    maxOutputTokens: 16384,
     responseSchema: SCHEMA,
     thinkingBudget: env.VISION_THINKING_BUDGET, // spatial accuracy suffers when reasoning is switched off
     mediaResolution: 'MEDIA_RESOLUTION_HIGH',
@@ -113,40 +202,36 @@ export async function extractRegions({ imageBuffer, mimeType = 'image/jpeg', pag
 
   let text = '';
   for await (const part of stream) text += part;
-
-  try {
-    const parsed = JSON.parse(text.replace(/^```json\s*|```$/g, '').trim());
-    return Array.isArray(parsed.regions) ? parsed.regions : [];
-  } catch (err) {
-    throw classifyError(Object.assign(new Error('Vision model returned invalid JSON'), { status: 502 }));
-  }
-}
-
-
-function parseJson(text) {
-  try {
-    return JSON.parse(text.replace(/^```json\s*|```$/g, '').trim());
-  } catch {
-    throw classifyError(Object.assign(new Error('Vision model returned invalid JSON'), { status: 502 }));
-  }
+  const parsed = parseJson(text);
+  return Array.isArray(parsed.regions) ? parsed.regions : [];
 }
 
 const BLOCK_TYPES = { heading: 'heading', caption: 'caption', list_item: 'list_item', paragraph: 'paragraph' };
 
 /**
- * Read a whole uploaded image: its text AND its diagram parts, in one call.
+ * Read a whole uploaded image (or zoomed crop): its text AND its diagram parts, in one call.
  * @returns {Promise<{ textBlocks: Array<{text,type,rect}>, regions: Array }>}  rects are normalized {x,y,w,h}
  */
-export async function analyzeImage({ imageBuffer, mimeType = 'image/jpeg', signal, onNotice, tile }) {
-  const where = tile && tile.count > 1 ? ` This is slice ${tile.index + 1} of ${tile.count} of a longer image; slices overlap a little.` : '';
+export async function analyzeImage({ imageBuffer, mimeType = 'image/jpeg', signal, onNotice, tile, cropContext }) {
+  let where = '';
+  if (cropContext) {
+    where = ` This is a HIGH-RESOLUTION ZOOMED CROP of "${cropContext.label || 'complex region'}"${cropContext.figure ? ` from "${cropContext.figure}"` : ''}. Detect EVERY small node, decision diamond, icon, label, sub-container, and connecting arrow inside this crop with exact coordinates.`;
+  } else if (tile && tile.count > 1) {
+    where = ` This is slice ${tile.index + 1} of ${tile.count} of a larger diagram; slices overlap slightly. Extract every component and arrow inside this tile.`;
+  }
+  const primaryVisionKeys = getVisionApiKeys({ includeSpillover: false });
+  const allVisionKeys = getVisionApiKeys({ includeSpillover: true });
+
   const stream = generateStream({
     system: IMAGE_SYSTEM,
     prompt: `Read this image.${where} Return the JSON now.`,
     model: env.VISION_MODEL || env.LLM_MODEL,
     apiKey: env.VISION_API_KEY || env.LLM_API_KEY,
+    apiKeys: allVisionKeys.length ? allVisionKeys : undefined,
+    primaryKeyCount: primaryVisionKeys.length || undefined,
     parts: [{ inlineData: { mimeType, data: imageBuffer.toString('base64') } }],
-    extraTokens: 1500,
-    maxOutputTokens: 12000,
+    extraTokens: 1800,
+    maxOutputTokens: 16384,
     responseSchema: IMAGE_SCHEMA,
     thinkingBudget: env.VISION_THINKING_BUDGET,
     mediaResolution: 'MEDIA_RESOLUTION_HIGH',
@@ -165,4 +250,115 @@ export async function analyzeImage({ imageBuffer, mimeType = 'image/jpeg', signa
 
   const regions = (Array.isArray(parsed.regions) ? parsed.regions : []).map((r) => ({ ...r, rect: boxToRect(r.box_2d) })).filter((r) => r.rect);
   return { textBlocks, regions };
+}
+
+const ARROW_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    edges: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          from_id: { type: 'INTEGER' },
+          to_id: { type: 'INTEGER' },
+          label: { type: 'STRING' },
+          role: { type: 'STRING' },
+          description: { type: 'STRING' },
+          bidirectional: { type: 'BOOLEAN' },
+          path_points: {
+            type: 'ARRAY',
+            items: { type: 'ARRAY', items: { type: 'INTEGER' } },
+          },
+          box_2d: { type: 'ARRAY', items: { type: 'INTEGER' } },
+        },
+        required: ['from_id', 'to_id', 'path_points'],
+      },
+    },
+    node_corrections: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          index: { type: 'INTEGER' },
+          shape_type: { type: 'STRING' },
+        },
+        required: ['index', 'shape_type'],
+      },
+    },
+  },
+  required: ['edges'],
+};
+
+const ARROW_SYSTEM = `You are a diagram connectivity and arrow-tracing specialist inspecting an ANNOTATED workflow/architecture diagram.
+Numbered yellow badges [0], [1], [2], ... have been placed on every detected component box.
+
+YOUR JOB:
+1. TRACE EVERY ARROW / CONNECTOR: Find every visible arrow, line, data bus, branch ("Yes"/"No"/error path), or feedback loop connecting the numbered components. Even unlabeled arrows MUST be captured!
+2. IDENTIFY DIRECTION ACCURATELY:
+   - from_id: integer index of the component where the arrow TAIL originates (-1 if external).
+   - to_id: integer index of the component where the ARROWHEAD points (-1 if external).
+   - bidirectional: true only if arrowheads exist on BOTH ends.
+3. TRACE EXACT PATH WAYPOINTS (path_points):
+   - Return ordered [y, x] integer coordinates (0-1000 grid) tracing the arrow shaft from the border of from_id through any 90-degree elbow bends or curves directly to the arrowhead tip touching to_id.
+   - Use 2 points for straight arrows, 3-6 points for orthogonal L/Z/U-bends or curved feedback loops.
+4. VERIFY COMPONENT HIGHLIGHT SHAPES (node_corrections):
+   - Look at the drawn shape under each numbered badge. If any component is a diamond (decision), oval/circle (start/end), hexagon, parallelogram, cylinder (DB), trapezoid, or triangle, report its exact shape_type so highlighting draws the true shape instead of a plain rectangle.
+
+Rules: Be exhaustive with edges (do not drop short arrows or cross-lane feedback arrows). Cite exact component index numbers visible on the badges.`;
+
+/**
+ * Dedicated pass (using ARROW_API_KEY when configured) that reads an annotated diagram and returns
+ * directed arrows, traced polyline waypoints, and shape-type corrections for highlighting.
+ */
+export async function analyzeArrows({ imageBuffer, mimeType = 'image/png', nodes = [], signal, onNotice }) {
+  if (!nodes.length) return { edges: [], nodeCorrections: [] };
+
+  const nodeManifest = nodes
+    .slice(0, 140)
+    .map((n, i) => {
+      const b = [
+        Math.round(n.rect.y * 1000),
+        Math.round(n.rect.x * 1000),
+        Math.round((n.rect.y + n.rect.h) * 1000),
+        Math.round((n.rect.x + n.rect.w) * 1000),
+      ];
+      return `[${i}] "${String(n.label || '').slice(0, 60)}" (${n.role || 'node'}, ${n.shapeType || 'rect'}) [${b.join(',')}]`;
+    })
+    .join('\n');
+
+  const arrowKeys = getArrowApiKeys();
+  const stream = generateStream({
+    system: ARROW_SYSTEM,
+    prompt: `Annotated component index map:\n${nodeManifest}\n\nTrace EVERY arrow, connection, and shape correction now. Return JSON only.`,
+    model: env.ARROW_MODEL || env.VISION_MODEL || env.LLM_MODEL,
+    apiKey: arrowKeys[0] || env.VISION_API_KEY || env.LLM_API_KEY,
+    apiKeys: arrowKeys.length ? arrowKeys : undefined,
+    primaryKeyCount: arrowKeys.length || undefined,
+    parts: [{ inlineData: { mimeType, data: imageBuffer.toString('base64') } }],
+    extraTokens: 1800,
+    maxOutputTokens: 16384,
+    responseSchema: ARROW_SCHEMA,
+    thinkingBudget: env.VISION_THINKING_BUDGET,
+    mediaResolution: 'MEDIA_RESOLUTION_HIGH',
+    priority: PRIORITY.GENERATION,
+    signal,
+    onNotice,
+  });
+
+  let text = '';
+  for await (const part of stream) text += part;
+  const cleaned = text.replace(/^```json\s*|```$/g, '').trim();
+  let parsed;
+  try {
+    parsed = JSON.parse(cleaned);
+  } catch {
+    const edges = extractCompleteObjects(cleaned, 'edges');
+    const node_corrections = extractCompleteObjects(cleaned, 'node_corrections');
+    parsed = { edges, node_corrections };
+  }
+  return {
+    edges: Array.isArray(parsed?.edges) ? parsed.edges : [],
+    nodeCorrections: Array.isArray(parsed?.node_corrections) ? parsed.node_corrections : [],
+  };
 }

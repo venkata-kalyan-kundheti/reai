@@ -1,23 +1,37 @@
 import React from 'react';
 
-export function PaneHeader({ title, icon, onCollapse, extra }) {
+export function PaneHeader({ title, icon, onCollapse, onRestoreSplit, isSplitCollapsed = false, extra }) {
   return (
     <div className="pane-header">
-      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+      <div className="pane-header-title" title={title}>
         {icon}
-        <span>{title}</span>
+        <span className="pane-header-title-text">{title}</span>
       </div>
-      <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+      <div className="pane-header-actions">
         {extra}
-        {onCollapse && (
+        {isSplitCollapsed && onRestoreSplit ? (
           <button
-            className="btn btn-sm btn-icon"
-            onClick={onCollapse}
-            title="Collapse pane"
-            aria-label="Collapse pane"
+            type="button"
+            className="btn btn-sm btn-restore-split"
+            onClick={onRestoreSplit}
+            title="Restore split-screen with both panes"
+            aria-label="Restore split screen"
           >
-            ✕
+            <span aria-hidden="true">◫</span>
+            <span>Split Screen</span>
           </button>
+        ) : (
+          onCollapse && (
+            <button
+              type="button"
+              className="btn btn-sm btn-icon"
+              onClick={onCollapse}
+              title="Hide this pane"
+              aria-label="Hide this pane"
+            >
+              ✕
+            </button>
+          )
         )}
       </div>
     </div>

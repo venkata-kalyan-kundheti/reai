@@ -28,15 +28,24 @@ export function DocumentPage() {
     reset,
   } = useDocStore();
 
-  const { level, goal, setCollapsedPane } = useViewStore();
-  const streamStatus = useDocStore((s) => s.streamState.status);
+  const {
+    level,
+    goal,
+    leftPane,
+    collapsedPane,
+    setCollapsedPane,
+    setSelectionBox,
+    setActiveAiTab,
+  } = useViewStore();
 
   // level/goal are read through a ref so changing them never re-runs the document-loading effect
   const levelGoalRef = useRef({ level, goal });
   levelGoalRef.current = { level, goal };
 
   const [isLoadingDoc, setIsLoadingDoc] = useState(true);
-  const [isGenerating, setIsGenerating] = useState(false); // a request (create / ask / simplify) is in flight
+  const [isRegenerating, setIsRegenerating] = useState(false); // createGeneration request in flight
+  const [isAsking, setIsAsking] = useState(false); // ask / simplify request in flight
+  const [pendingQuery, setPendingQuery] = useState(null);
   const [error, setError] = useState(null);
   const [askContext, setAskContext] = useState(null);
 
@@ -47,7 +56,7 @@ export function DocumentPage() {
   const initGeneration = useCallback(
     async (docId, customLevel, customGoal) => {
       const lg = levelGoalRef.current;
-      setIsGenerating(true);
+      setIsRegenerating(true);
       setError(null);
       try {
         const res = await createGeneration({
@@ -55,11 +64,11 @@ export function DocumentPage() {
           level: customLevel ?? lg.level,
           goal: customGoal ?? lg.goal,
         });
-        setGeneration(res.generation);
+        setGeneration(res.generation, res.documentFollowups);
       } catch (err) {
         setError(err.message || 'Failed to start AI generation');
       } finally {
-        setIsGenerating(false);
+        setIsRegenerating(false);
       }
     },
     [setGeneration]
@@ -70,6 +79,9 @@ export function DocumentPage() {
     async function load() {
       setIsLoadingDoc(true);
       setError(null);
+      setPendingQuery(null);
+      setCollapsedPane(null);
+      setActiveAiTab('response');
       try {
         const [docRes, chunksRes] = await Promise.all([
           fetchDocument(id),
@@ -92,11 +104,14 @@ export function DocumentPage() {
     load();
     return () => {
       isMounted = false;
+      setCollapsedPane(null);
+      setActiveAiTab('response');
       reset();
     };
-  }, [id, setDocument, setChunks, initGeneration, reset]);
+  }, [id, setDocument, setChunks, initGeneration, reset, setCollapsedPane, setActiveAiTab]);
 
   const handleRegenerate = ({ level: newLevel, goal: newGoal }) => {
+    setActiveAiTab('response');
     initGeneration(id, newLevel, newGoal);
   };
 
@@ -135,7 +150,7 @@ export function DocumentPage() {
         {figuresNotLinked ? (
           <>
             <span>Found {doc.regionCount} diagram parts. Update the explanation to link them.</span>
-            <button className="btn btn-sm btn-primary" onClick={handleResume} disabled={isGenerating}>
+            <button className="btn btn-sm btn-primary" onClick={handleResume} disabled={isRegenerating}>
               Update
             </button>
           </>
@@ -148,8 +163,16 @@ export function DocumentPage() {
     ) : null;
 
   const handleAsk = async (question, context) => {
-    if (!generation?._id) return;
-    setIsGenerating(true);
+    if (!generation?._id || isAsking) return;
+    setIsAsking(true);
+    setError(null);
+    setPendingQuery({
+      kind: 'ask',
+      question,
+      selectionText: context?.selectionText || null,
+      selectionRect: context?.selectionRect || null,
+    });
+    setActiveAiTab('queries');
     try {
       const res = await askFollowup({
         generationId: generation._id,
@@ -158,30 +181,68 @@ export function DocumentPage() {
         selectionRect: context?.selectionRect,
         anchorSegmentId: context?.anchorSegmentId,
       });
-      addFollowup(res.followup);
+      addFollowup({
+        ...res.followup,
+        generationId: generation._id,
+        level: generation.level,
+        goal: generation.goal,
+      });
       setAskContext(null);
+      setSelectionBox(null);
     } catch (err) {
       setError(err.message || 'Failed to submit question');
+      if (useDocStore.getState().followups.length === 0) {
+        setActiveAiTab('response');
+      }
     } finally {
-      setIsGenerating(false);
+      setPendingQuery(null);
+      setIsAsking(false);
     }
   };
 
   const handleSimplify = async (segment) => {
-    if (!generation?._id) return;
-    setIsGenerating(true);
+    if (!generation?._id || isAsking) return;
+    setIsAsking(true);
+    setError(null);
+    setPendingQuery({
+      kind: 'simplify',
+      question: `Simpler: "${segment.text.slice(0, 80)}${segment.text.length > 80 ? '…' : ''}"`,
+      anchorSegmentId: segment.segmentId,
+    });
+    setActiveAiTab('queries');
     try {
       const res = await simplifySegment({
         generationId: generation._id,
         segmentId: segment.segmentId,
       });
-      addFollowup(res.followup);
+      addFollowup({
+        ...res.followup,
+        generationId: generation._id,
+        level: generation.level,
+        goal: generation.goal,
+      });
     } catch (err) {
       setError(err.message || 'Failed to simplify concept');
+      if (useDocStore.getState().followups.length === 0) {
+        setActiveAiTab('response');
+      }
     } finally {
-      setIsGenerating(false);
+      setPendingQuery(null);
+      setIsAsking(false);
     }
   };
+
+  const handleAskContext = useCallback(
+    (ctx) => {
+      setAskContext(ctx);
+      const { leftPane: lp, collapsedPane: cp } = useViewStore.getState();
+      const hiddenAiSide = lp === 'pdf' ? 'right' : 'left';
+      if (cp === hiddenAiSide) {
+        setCollapsedPane(null);
+      }
+    },
+    [setCollapsedPane]
+  );
 
   if (isLoadingDoc) {
     return (
@@ -192,30 +253,19 @@ export function DocumentPage() {
     );
   }
 
+  const pdfPaneSide = leftPane === 'pdf' ? 'left' : 'right';
+  const aiPaneSide = leftPane === 'pdf' ? 'right' : 'left';
+  const layoutMode =
+    collapsedPane === null ? 'split' : collapsedPane === aiPaneSide ? 'pdf' : 'ai';
+
   const pdfHeader = (
     <PaneHeader
       title={doc?.originalName || 'Document'}
-      icon={<span>📄</span>}
-      onCollapse={() => setCollapsedPane('left')}
+      icon={<span>{doc?.kind === 'image' ? '🖼️' : '📄'}</span>}
+      onCollapse={() => setCollapsedPane(pdfPaneSide)}
+      onRestoreSplit={() => setCollapsedPane(null)}
+      isSplitCollapsed={collapsedPane !== null}
       extra={<Toolbar />}
-    />
-  );
-
-  const aiHeader = (
-    <PaneHeader
-      title="Interactive AI Explanation"
-      icon={<span>✨</span>}
-      onCollapse={() => setCollapsedPane('right')}
-      extra={
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          {(isGenerating || streamStatus === 'streaming') && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.75rem', color: 'var(--accent-primary)' }}>
-              <Spinner size={14} />
-              <span>Generating...</span>
-            </div>
-          )}
-        </div>
-      }
     />
   );
 
@@ -223,16 +273,15 @@ export function DocumentPage() {
     <>
       {pdfHeader}
       {doc?.kind === 'image' ? (
-        <ImageViewer onAskContext={(ctx) => setAskContext(ctx)} />
+        <ImageViewer onAskContext={handleAskContext} />
       ) : (
-        <PdfViewer onAskContext={(ctx) => setAskContext(ctx)} />
+        <PdfViewer onAskContext={handleAskContext} />
       )}
     </>
   );
 
   const aiPanel = (
     <>
-      {aiHeader}
       <ErrorBanner message={error} onDismiss={() => setError(null)} />
       <AiPanel
         onRegenerate={handleRegenerate}
@@ -241,8 +290,17 @@ export function DocumentPage() {
         onResume={handleResume}
         figureBanner={figureBanner}
         askContext={askContext}
-        onClearAskContext={() => setAskContext(null)}
-        isLoading={isGenerating}
+        onClearAskContext={() => {
+          setAskContext(null);
+          setSelectionBox(null);
+        }}
+        isRegenerating={isRegenerating}
+        isAsking={isAsking}
+        pendingQuery={pendingQuery}
+        hasGeneration={Boolean(generation?._id)}
+        onCollapsePane={() => setCollapsedPane(aiPaneSide)}
+        onRestoreSplit={() => setCollapsedPane(null)}
+        isSplitCollapsed={collapsedPane !== null}
       />
     </>
   );
@@ -254,6 +312,40 @@ export function DocumentPage() {
           <span>ReAI</span>
           <span className="logo-badge">Split-Screen</span>
         </div>
+
+        <div className="layout-switcher" role="group" aria-label="Workspace layout">
+          <button
+            type="button"
+            className={`layout-switch-btn ${layoutMode === 'pdf' ? 'active' : ''}`}
+            onClick={() => setCollapsedPane(aiPaneSide)}
+            title={`Show only ${doc?.kind === 'image' ? 'image' : 'document'}`}
+            aria-pressed={layoutMode === 'pdf'}
+          >
+            <span aria-hidden="true">{doc?.kind === 'image' ? '🖼️' : '📄'}</span>
+            <span>{doc?.kind === 'image' ? 'Image' : 'Document'}</span>
+          </button>
+          <button
+            type="button"
+            className={`layout-switch-btn ${layoutMode === 'split' ? 'active' : ''}`}
+            onClick={() => setCollapsedPane(null)}
+            title="Show both panes side by side"
+            aria-pressed={layoutMode === 'split'}
+          >
+            <span aria-hidden="true">◫</span>
+            <span>Split Screen</span>
+          </button>
+          <button
+            type="button"
+            className={`layout-switch-btn ${layoutMode === 'ai' ? 'active' : ''}`}
+            onClick={() => setCollapsedPane(pdfPaneSide)}
+            title="Show only AI explanation"
+            aria-pressed={layoutMode === 'ai'}
+          >
+            <span aria-hidden="true">✨</span>
+            <span>AI Chat</span>
+          </button>
+        </div>
+
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
           <button className="btn btn-sm" onClick={() => navigate('/')}>
             + Upload New

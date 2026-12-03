@@ -32,6 +32,7 @@ vi.mock('../llm/index.js', () => ({
 }));
 
 const { runGeneration, startGeneration } = await import('./generate.js');
+const { computeConfidence } = await import('./confidence.js');
 const { runner } = await import('./runner.js');
 const { LlmError } = await import('../llm/errors.js');
 const { env } = await import('../../config/env.js');
@@ -156,5 +157,33 @@ describe('runGeneration', () => {
     startGeneration(store.gen);
     expect(runner.isActive('g1')).toBe(true);
     await vi.waitFor(() => expect(store.gen.status).toBe('done'));
+  });
+
+  it('parallel lookahead keeps strict segment order and section progress', async () => {
+    llmPlan.handler = async function* ({ prompt, meta }) {
+      const ids = [...prompt.matchAll(/\[(c_1_\d+)\]/g)].map((m) => m[1]);
+      await new Promise((r) => setTimeout(r, 15));
+      yield seg(`Section starts at ${ids[0]}`, [ids[0]]);
+      meta.finishReason = 'STOP';
+      meta.usage = 40;
+    };
+    runner.register('g1', { documentId: 'd1', guestId: 'guest' });
+    await runGeneration('g1', { parallel: true });
+
+    expect(store.gen.status).toBe('done');
+    expect(store.gen.progress.sectionIndex).toBe(store.gen.progress.sectionCount);
+    expect(store.gen.segments.map((s) => s.segmentId)).toEqual(store.gen.segments.map((_, i) => `s_${i}`));
+    expect(store.gen.segments.map((s) => s.section)).toEqual(store.gen.segments.map((_, i) => i));
+  });
+
+  it('computeConfidence accounts for beginner analogies and image_region labels', () => {
+    const region = { type: 'image_region', label: 'ALU', figure: 'Datapath', text: 'ALU: arithmetic unit' };
+    expect(computeConfidence('Think of the ALU like a calculator inside the datapath processing math', [region])).toBe('high');
+    expect(
+      computeConfidence('Imagine a factory conveyor belt passing packages smoothly through the execution stage', [{ type: 'paragraph', text: 'ALU execution stage' }], {
+        level: 'beginner',
+        mode: 'simplify',
+      })
+    ).toBe('high');
   });
 });

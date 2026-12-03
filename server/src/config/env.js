@@ -25,6 +25,7 @@ const envSchema = z.object({
 
   LLM_PROVIDER: z.preprocess(emptyToUndef, z.enum(['mock', 'anthropic', 'gemini']).default('mock')),
   LLM_API_KEY: z.preprocess(emptyToUndef, z.string().optional()),
+  LLM_API_KEYS: z.preprocess(emptyToUndef, z.string().optional()),
   LLM_MODEL: z.preprocess(emptyToUndef, z.string().optional()),
   SINGLE_PASS_LIMIT_CHARS: num(40000),
   SECTION_SIZE_CHARS: num(24000),
@@ -48,27 +49,46 @@ const envSchema = z.object({
 
   VISION_PROVIDER: z.preprocess(emptyToUndef, z.enum(['mock', 'gemini']).default('mock')),
   VISION_API_KEY: z.preprocess(emptyToUndef, z.string().optional()),
+  VISION_API_KEYS: z.preprocess(emptyToUndef, z.string().optional()),
   VISION_MODEL: z.preprocess(emptyToUndef, z.string().optional()),
   MAX_VISION_PAGES: num(30),
   VISION_RENDER_SCALE: num(1.6),
   VISION_THINKING_BUDGET: num(1024),      // reasoning tokens for box accuracy (0 = off, -1 = model decides)
   VISION_REFINE: z.preprocess((v) => (v === undefined || v === '' ? true : !['0', 'false', 'off'].includes(String(v).toLowerCase())), z.boolean()), // snap boxes to real pixels
-  VISION_DENSE_RETRY: z.preprocess((v) => (v === undefined || v === '' ? true : !['0', 'false', 'off'].includes(String(v).toLowerCase())), z.boolean()), // re-read dense images in 4 tiles         // page raster scale sent to the vision model
+  VISION_DENSE_RETRY: z.preprocess((v) => (v === undefined || v === '' ? true : !['0', 'false', 'off'].includes(String(v).toLowerCase())), z.boolean()), // re-read dense images in 4 tiles
+
+  // ---- Dedicated key(s) for arrow pointing, flow paths & highlight shape verification ----
+  ARROW_API_KEY: z.preprocess(emptyToUndef, z.string().optional()),
+  ARROW_API_KEYS: z.preprocess(emptyToUndef, z.string().optional()),
+  ARROW_MODEL: z.preprocess(emptyToUndef, z.string().optional()),
 
   SOFFICE_PATH: str('soffice'),
 }).refine(
   (data) => {
-    if ((data.LLM_PROVIDER === 'anthropic' || data.LLM_PROVIDER === 'gemini') && !data.LLM_API_KEY) return false;
+    if ((data.LLM_PROVIDER === 'anthropic' || data.LLM_PROVIDER === 'gemini') && !splitKeyList(data.LLM_API_KEY, data.LLM_API_KEYS).length) return false;
     return true;
   },
-  { message: 'LLM_API_KEY is required when LLM_PROVIDER is anthropic or gemini', path: ['LLM_API_KEY'] }
+  { message: 'LLM_API_KEY or LLM_API_KEYS is required when LLM_PROVIDER is anthropic or gemini', path: ['LLM_API_KEY'] }
 ).refine(
   (data) => {
-    if (data.VISION_PROVIDER === 'gemini' && !data.VISION_API_KEY) return false;
+    if (data.VISION_PROVIDER === 'gemini' && !splitKeyList(data.VISION_API_KEY, data.VISION_API_KEYS).length) return false;
     return true;
   },
-  { message: 'VISION_API_KEY is required when VISION_PROVIDER is gemini', path: ['VISION_API_KEY'] }
+  { message: 'VISION_API_KEY or VISION_API_KEYS is required when VISION_PROVIDER is gemini', path: ['VISION_API_KEY'] }
 );
+
+function splitKeyList(single, multi) {
+  const seen = new Set();
+  const out = [];
+  for (const raw of [single, ...String(multi || '').split(',')]) {
+    const k = String(raw || '').trim();
+    if (k && !seen.has(k)) {
+      seen.add(k);
+      out.push(k);
+    }
+  }
+  return out;
+}
 
 const parsed = envSchema.safeParse(process.env);
 if (!parsed.success) {
@@ -78,3 +98,23 @@ if (!parsed.success) {
 }
 
 export const env = parsed.data;
+
+export function getLlmApiKeys({ includeSpillover = false } = {}) {
+  const primary = splitKeyList(env.LLM_API_KEY, env.LLM_API_KEYS);
+  if (!includeSpillover || env.VISION_PROVIDER !== 'gemini') return primary;
+  const extra = splitKeyList(env.VISION_API_KEY, env.VISION_API_KEYS).filter((k) => !primary.includes(k));
+  return [...primary, ...extra];
+}
+
+export function getVisionApiKeys({ includeSpillover = false } = {}) {
+  const primary = splitKeyList(env.VISION_API_KEY, env.VISION_API_KEYS);
+  if (!includeSpillover || env.LLM_PROVIDER !== 'gemini') return primary;
+  const extra = splitKeyList(env.LLM_API_KEY, env.LLM_API_KEYS).filter((k) => !primary.includes(k));
+  return [...primary, ...extra];
+}
+
+export function getArrowApiKeys() {
+  const dedicated = splitKeyList(env.ARROW_API_KEY, env.ARROW_API_KEYS);
+  if (dedicated.length) return dedicated;
+  return getVisionApiKeys({ includeSpillover: true });
+}

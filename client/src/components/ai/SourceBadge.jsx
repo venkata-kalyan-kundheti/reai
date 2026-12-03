@@ -5,7 +5,7 @@ import { useScrollSync } from '../../hooks/useScrollSync.js';
 
 export function SourceBadge({ chunkId }) {
   const { chunkMap } = useDocStore();
-  const { setPreviewSource, setPinnedSourceId, pinnedSourceId } = useViewStore();
+  const { setPreviewSource, setPinnedSourceId, setHoveredChunkId, pinnedSourceId } = useViewStore();
   const { scrollToChunk } = useScrollSync();
 
   const chunk = chunkMap.get(chunkId);
@@ -33,6 +33,7 @@ export function SourceBadge({ chunkId }) {
       }}
       onMouseEnter={(e) => {
         const rect = e.currentTarget.getBoundingClientRect();
+        setHoveredChunkId(chunkId);
         setPreviewSource({
           chunkId,
           x: rect.left,
@@ -40,6 +41,7 @@ export function SourceBadge({ chunkId }) {
         });
       }}
       onMouseLeave={() => {
+        setHoveredChunkId(null);
         setPreviewSource(null);
       }}
       title={isRegion ? `Jump to diagram part: ${chunk.label || chunk.text}` : 'Click to jump to citation in document'}

@@ -3,7 +3,7 @@ import { Chunk } from '../../models/Chunk.js';
 import { HttpError } from '../../utils/httpError.js';
 import { buildSimplifyPrompt, buildSystemPrompt } from '../llm/prompts.js';
 import { assembleContext } from './context.js';
-import { ALL_CHUNK_FIELDS, collectSegments, findSegment } from './ask.js';
+import { ALL_CHUNK_FIELDS, collectSegments, findSegmentInDocument } from './ask.js';
 import { followupId } from '../../utils/ids.js';
 
 export const MAX_SIMPLIFY_ATTEMPTS = 3;
@@ -13,10 +13,18 @@ export async function simplifySegment({ generationId, segmentId, signal }) {
   const gen = await Generation.findById(generationId);
   if (!gen) throw new HttpError(404, 'GENERATION_NOT_FOUND', 'Generation not found');
 
-  const segment = findSegment(gen, segmentId);
+  const segment = await findSegmentInDocument(gen, segmentId);
   if (!segment) throw new HttpError(404, 'SEGMENT_NOT_FOUND', 'Segment not found');
 
-  const earlier = (gen.followups || []).filter((f) => f.kind === 'simplify' && f.anchorSegmentId === segmentId);
+  const siblings = await Generation.find({
+    documentId: gen.documentId,
+    ownerGuestId: gen.ownerGuestId,
+  })
+    .select('followups')
+    .lean();
+  const earlier = siblings
+    .flatMap((g) => g.followups || [])
+    .filter((f) => f.kind === 'simplify' && f.anchorSegmentId === segmentId);
   if (earlier.length >= MAX_SIMPLIFY_ATTEMPTS) {
     throw new HttpError(409, 'SIMPLIFY_LIMIT', 'Already simplified a few times. Try asking a specific question about this part instead.');
   }
@@ -53,6 +61,8 @@ export async function simplifySegment({ generationId, segmentId, signal }) {
       validChunkIds: new Set(chunkMap.keys()),
       fId,
       signal,
+      level: 'beginner',
+      mode: 'simplify',
     });
 
     if (!answerSegments.length) throw new HttpError(502, 'EMPTY_RESPONSE', 'The AI returned an empty answer. Please try again.');

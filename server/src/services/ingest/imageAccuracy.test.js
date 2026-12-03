@@ -4,8 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { createCanvas } from '@napi-rs/canvas';
 import { env } from '../../config/env.js';
-import { planGrid } from './imageTiles.js';
-import { iou } from '../vision/regions.js';
+import { planGrid, planComplexCrops } from './imageTiles.js';
+import { iou, normalizeRegions } from '../vision/regions.js';
 
 /* ---- in-memory models + a fake vision model that returns SLOPPY boxes ---- */
 const store = { doc: null, chunks: [] };
@@ -131,5 +131,76 @@ describe('dense images are re-read as a 2x2 grid', () => {
     const p = { analyzeImage: async () => { calls++; return { textBlocks: [], regions: many(3) }; } };
     await analyzeWholeImage({ provider: p, buffer: buf(), mimeType: 'image/png', width: 1200, height: 900, denseRetry: true });
     expect(calls).toBe(1);
+  });
+
+  it('crops complex subregions/stages with cropContext and merges detailed children without dropping duplicate labels', async () => {
+    const stage1 = {
+      textBlocks: [],
+      regions: [
+        { id: 's1', label: 'Stage 1: Ingest', role: 'stage', is_complex: true, rect: { x: 0.04, y: 0.1, w: 0.4, h: 0.7 } },
+        { id: 's2', label: 'Stage 2: Process', role: 'stage', is_complex: true, rect: { x: 0.52, y: 0.1, w: 0.42, h: 0.7 } },
+      ],
+    };
+    const plan = planComplexCrops(stage1, 2400, 1600);
+    expect(plan.mode).toBe('crops');
+    expect(plan.tiles).toHaveLength(2);
+
+    const seenContexts = [];
+    const provider = {
+      analyzeImage: async ({ cropContext }) => {
+        if (!cropContext) return stage1;
+        seenContexts.push(cropContext.label);
+        if (cropContext.label.includes('Stage 1')) {
+          return {
+            textBlocks: [],
+            regions: [
+              { id: 'a1', label: 'Check', role: 'node', shape_type: 'diamond', rect: { x: 0.1, y: 0.2, w: 0.25, h: 0.2 }, next: ['a2'] },
+              { id: 'a2', label: 'Check', role: 'node', shape_type: 'diamond', rect: { x: 0.5, y: 0.2, w: 0.25, h: 0.2 } },
+              { id: 'e1', label: 'pass', role: 'edge', shape_type: 'arrow', rect: { x: 0.35, y: 0.28, w: 0.15, h: 0.01 } },
+            ],
+          };
+        }
+        return {
+          textBlocks: [],
+          regions: [
+            { id: 'b1', label: 'Dispatch', role: 'node', rect: { x: 0.2, y: 0.3, w: 0.4, h: 0.25 } },
+          ],
+        };
+      },
+    };
+
+    const res = await analyzeWholeImage({ provider, buffer: buf(), mimeType: 'image/png', width: 2400, height: 1600, denseRetry: true });
+    expect(seenContexts).toHaveLength(2);
+    expect(res.regions.some((r) => r.label === 'Stage 1: Ingest')).toBe(true);
+    expect(res.regions.some((r) => r.label === 'Dispatch')).toBe(true);
+    // Both adjacent "Check" diamond nodes and thin edge must survive merging!
+    expect(res.regions.filter((r) => r.label === 'Check')).toHaveLength(2);
+    expect(res.regions.some((r) => r.role === 'edge')).toBe(true);
+  });
+
+  it('supports > 60 regions, thin arrows, parentRegionId, and unambiguous nextIds across duplicate labels', () => {
+    const raw = [
+      { id: 'c1', label: 'Phase 1', role: 'stage', box_2d: [50, 50, 450, 450] },
+      { id: 'n1', parent_id: 'c1', label: 'Check', role: 'node', box_2d: [100, 100, 180, 180], next: ['n2'] },
+      { id: 'n2', parent_id: 'c1', label: 'Check', role: 'node', box_2d: [250, 250, 330, 330], next: [] },
+      { id: 'e1', label: 'thin arrow', role: 'edge', shape_type: 'arrow', box_2d: [140, 180, 142, 250] },
+      ...Array.from({ length: 75 }, (_, i) => ({
+        id: `x${i}`,
+        label: `Step ${i}`,
+        role: 'node',
+        box_2d: [500 + Math.floor(i / 15) * 40, (i % 15) * 60 + 10, 525 + Math.floor(i / 15) * 40, (i % 15) * 60 + 50],
+      })),
+    ];
+    const norm = normalizeRegions(raw, 1);
+    expect(norm.length).toBeGreaterThan(60);
+    const arrow = norm.find((r) => r.label === 'thin arrow');
+    expect(arrow).toBeDefined();
+    const checks = norm.filter((r) => r.label === 'Check');
+    expect(checks).toHaveLength(2);
+    const firstCheck = checks.find((c) => c.nextIds.length === 1);
+    const secondCheck = checks.find((c) => c.nextIds.length === 0);
+    expect(firstCheck.nextIds[0]).toBe(secondCheck.chunkId);
+    const stage = norm.find((r) => r.label === 'Phase 1');
+    expect(firstCheck.parentRegionId).toBe(stage.chunkId);
   });
 });

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { createCanvas } from '@napi-rs/canvas';
-import { refineItems, erode, components } from './refine.js';
+import { refineItems, erode, components, shapeTypeToPolygon } from './refine.js';
 import { iou } from './regions.js';
 
 /* ---------- deterministic synthetic diagrams with exact ground truth ---------- */
@@ -163,6 +163,149 @@ describe('box refinement against ground truth', () => {
     const rect = { x: 0.2, y: 0.1, w: 0.1, h: 0.02 };
     const [out] = await refineItems(d.buffer, [{ role: 'edge', rect }]);
     expect(out.rect).toEqual(rect);
+  });
+
+  it('refines unit and stage roles as shapes and orients control_signal arrows toward arrowhead', async () => {
+    const c = createCanvas(400, 200);
+    const g = c.getContext('2d');
+    g.fillStyle = '#fff';
+    g.fillRect(0, 0, 400, 200);
+    // stage box
+    g.fillStyle = '#e0f2fe';
+    g.fillRect(40, 40, 120, 80);
+    g.strokeStyle = '#000';
+    g.lineWidth = 2;
+    g.strokeRect(40, 40, 120, 80);
+    // left-pointing arrow (arrowhead at x=200, tail at x=340)
+    g.beginPath();
+    g.moveTo(200, 100);
+    g.lineTo(340, 100);
+    g.stroke();
+    g.fillStyle = '#000';
+    g.beginPath();
+    g.moveTo(200, 100);
+    g.lineTo(222, 88);
+    g.lineTo(222, 112);
+    g.closePath();
+    g.fill();
+
+    const [stageOut, arrowOut] = await refineItems(c.toBuffer('image/png'), [
+      { role: 'stage', rect: { x: 0.08, y: 0.15, w: 0.36, h: 0.5 } },
+      { role: 'control_signal', rect: { x: 0.48, y: 0.4, w: 0.4, h: 0.18 } },
+    ]);
+    expect(stageOut.refined).toBe('shape');
+    expect(arrowOut.refined).toBe('edge');
+    expect(arrowOut.polygon.length).toBeGreaterThanOrEqual(2);
+    // Head end (x ~ 200/400 = 0.5) should be the last point in polyline
+    expect(arrowOut.polygon.at(-1).x).toBeLessThan(arrowOut.polygon[0].x);
+  });
+
+  it('traces full polygon contours for diamonds, pastel cards inside swimlanes, and dashed containers', async () => {
+    const c = createCanvas(800, 500);
+    const g = c.getContext('2d');
+    g.fillStyle = '#ffffff';
+    g.fillRect(0, 0, 800, 500);
+
+    // Gray swimlane containing a pastel-blue card (#eff6ff) without dark border
+    g.fillStyle = '#f1f5f9';
+    g.fillRect(30, 30, 340, 220);
+    g.fillStyle = '#eff6ff';
+    g.fillRect(60, 70, 180, 90);
+    g.fillStyle = '#0f172a';
+    g.font = '16px sans-serif';
+    g.fillText('Auth Step', 110, 120);
+
+    // Decision diamond (centered at 560, 150)
+    g.fillStyle = '#fef3c7';
+    g.strokeStyle = '#1e293b';
+    g.lineWidth = 2.5;
+    g.beginPath();
+    g.moveTo(560, 70);
+    g.lineTo(660, 150);
+    g.lineTo(560, 230);
+    g.lineTo(460, 150);
+    g.closePath();
+    g.fill();
+    g.stroke();
+
+    // Dashed stage container
+    g.save();
+    g.setLineDash([8, 6]);
+    g.strokeStyle = '#334155';
+    g.lineWidth = 2;
+    g.strokeRect(420, 280, 320, 170);
+    g.restore();
+
+    const [pastel, diamond, dashed] = await refineItems(c.toBuffer('image/png'), [
+      { role: 'node', shapeType: 'rect', rect: { x: 0.06, y: 0.12, w: 0.25, h: 0.21 } },
+      { role: 'node', shapeType: 'diamond', rect: { x: 0.56, y: 0.12, w: 0.27, h: 0.35 } },
+      { role: 'stage', shapeType: 'rect', rect: { x: 0.51, y: 0.54, w: 0.43, h: 0.38 } },
+    ]);
+
+    // Pastel card should snap onto card bounds, NOT collapse onto the small "Auth Step" text
+    expect(pastel.rect.w).toBeGreaterThan(150 / 800);
+    expect(pastel.rect.h).toBeGreaterThan(70 / 500);
+
+    // Diamond must produce a real 4+ point polygon spanning full diamond bounds (not a corner micro-triangle!)
+    expect(diamond.refined).toBe('shape');
+    expect(diamond.pathType).toBe('polygon');
+    expect(diamond.polygon.length).toBeGreaterThanOrEqual(4);
+    const dMinX = Math.min(...diamond.polygon.map((p) => p.x));
+    const dMaxX = Math.max(...diamond.polygon.map((p) => p.x));
+    const dMinY = Math.min(...diamond.polygon.map((p) => p.y));
+    const dMaxY = Math.max(...diamond.polygon.map((p) => p.y));
+    expect(dMaxX - dMinX).toBeGreaterThan(170 / 800);
+    expect(dMaxY - dMinY).toBeGreaterThan(135 / 500);
+
+    // Dashed frame must seal and trace a valid polygon
+    expect(dashed.refined).toBe('shape');
+    expect(dashed.pathType).toBe('polygon');
+    expect(dashed.polygon.length).toBeGreaterThanOrEqual(4);
+  });
+
+  it('extracts multi-point geodesic polyline along an L-shaped orthogonal workflow arrow', async () => {
+    const c = createCanvas(500, 400);
+    const g = c.getContext('2d');
+    g.fillStyle = '#ffffff';
+    g.fillRect(0, 0, 500, 400);
+    g.strokeStyle = '#111111';
+    g.lineWidth = 3;
+    // L-shaped elbow: (80, 80) -> (380, 80) -> (380, 320) with arrowhead at (380, 320)
+    g.beginPath();
+    g.moveTo(80, 80);
+    g.lineTo(380, 80);
+    g.lineTo(380, 320);
+    g.stroke();
+    g.fillStyle = '#111111';
+    g.beginPath();
+    g.moveTo(380, 320);
+    g.lineTo(368, 296);
+    g.lineTo(392, 296);
+    g.closePath();
+    g.fill();
+
+    const [arrow] = await refineItems(c.toBuffer('image/png'), [
+      { role: 'edge', shapeType: 'arrow', rect: { x: 70 / 500, y: 70 / 400, w: 330 / 500, h: 260 / 400 } },
+    ]);
+    expect(arrow.refined).toBe('edge');
+    expect(arrow.pathType).toBe('polyline');
+    expect(arrow.polygon.length).toBeGreaterThanOrEqual(3);
+    // Must pass near the top-right elbow corner (380/500 = 0.76, 80/400 = 0.2)
+    expect(arrow.polygon.some((p) => Math.hypot(p.x - 0.76, p.y - 0.2) < 0.06)).toBe(true);
+    // Arrowhead at bottom (y ~ 0.8) must be the final point
+    expect(arrow.polygon.at(-1).y).toBeGreaterThan(0.7);
+  });
+
+  it('falls back to geometric polygons for non-rect shapeType when pixels provide no contour', async () => {
+    const c = createCanvas(400, 300);
+    c.getContext('2d').fillStyle = '#fff';
+    c.getContext('2d').fillRect(0, 0, 400, 300);
+    const [out] = await refineItems(c.toBuffer('image/png'), [
+      { role: 'node', shapeType: 'diamond', rect: { x: 0.2, y: 0.2, w: 0.3, h: 0.3 } },
+    ]);
+    expect(out.pathType).toBe('polygon');
+    expect(out.polygon).toHaveLength(4);
+    expect(shapeTypeToPolygon({ x: 0.1, y: 0.1, w: 0.2, h: 0.2 }, 'oval')).toHaveLength(16);
   });
 });
 

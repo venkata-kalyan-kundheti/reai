@@ -135,3 +135,7 @@ export async function analyzeImage({ imageBuffer }) {
     : [{ text: 'Demo mode: this image could not be read because no vision provider is configured.', type: 'paragraph', rect: { x: 0.05, y: 0.05, w: 0.9, h: 0.1 } }];
   return { textBlocks, regions };
 }
+
+export async function analyzeArrows() {
+  return { edges: [], nodeCorrections: [] };
+}

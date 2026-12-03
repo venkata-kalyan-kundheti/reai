@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { normToPx, pxToNorm, rectIntersects, pointInRect } from './geometry.js';
+import { normToPx, pxToNorm, rectIntersects, pointInRect, findChunkAtPoint, findChunksInRect, polylineToSvgPath } from './geometry.js';
 
 describe('client geometry', () => {
   it('converts normalized rect to pixel coordinates correctly', () => {
@@ -34,6 +34,33 @@ describe('client geometry', () => {
     const r = { x: 0.2, y: 0.2, w: 0.4, h: 0.4 };
     expect(pointInRect(0.3, 0.3, r)).toBe(true);
     expect(pointInRect(0.1, 0.3, r)).toBe(false);
+  });
+
+  it('finds chunk at point and chunks intersecting a selection rect on page 2', () => {
+    const p1 = { chunkId: 'c_1_0', page: 1, bbox: { x: 0.1, y: 0.2, w: 0.8, h: 0.1 } };
+    const p2a = { chunkId: 'c_2_0', page: 2, bbox: { x: 0.1, y: 0.1, w: 0.8, h: 0.1 } };
+    const p2b = {
+      chunkId: 'c_2_1',
+      page: 2,
+      bbox: { x: 0.1, y: 0.3, w: 0.8, h: 0.2 },
+      rects: [{ x: 0.1, y: 0.3, w: 0.8, h: 0.05 }, { x: 0.1, y: 0.4, w: 0.5, h: 0.05 }],
+    };
+    expect(findChunkAtPoint([p2a, p2b], 0.2, 0.32)?.chunkId).toBe('c_2_1');
+    expect(findChunkAtPoint([p2a, p2b], 0.2, 0.7)).toBeNull();
+    expect(findChunksInRect([p1, p2a, p2b], 2, { x: 0.15, y: 0.28, w: 0.3, h: 0.14 }).map((c) => c.chunkId)).toEqual(['c_2_1']);
+  });
+
+  it('renders orthogonal L-bend arrow paths tightly around the corner vertex', () => {
+    const d = polylineToSvgPath(
+      [
+        { x: 0.1, y: 0.1 },
+        { x: 0.5, y: 0.1 },
+        { x: 0.5, y: 0.5 },
+      ],
+      1000,
+      1000
+    );
+    expect(d).toMatch(/^M100 100L490 100Q500 100 500 110L500 500$/);
   });
 });
 

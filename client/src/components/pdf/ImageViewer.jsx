@@ -14,7 +14,7 @@ import { getDocumentPdfUrl } from '../../api/documents.js';
  * work identically; there is just no text layer (select text is replaced by "draw a box").
  */
 export function ImageViewer({ onAskContext }) {
-  const { zoom, setActivePage, setSelectionBox, setIsDrawingBox } = useViewStore();
+  const { zoom, isDrawingBox, setActivePage, setSelectionBox, setIsDrawingBox } = useViewStore();
   const docData = useDocStore((s) => s.document);
   const scrollRef = useRef(null);
   const [src, setSrc] = useState(null);
@@ -62,11 +62,19 @@ export function ImageViewer({ onAskContext }) {
   const handleBoxDrawn = (box) => {
     setSelectionBox(box);
     setIsDrawingBox(false);
-    onAskContext?.({ selectionRect: box, questionHint: 'Explain the selected part of this image...' });
+    onAskContext?.({ selectionRect: box, questionHint: 'Explain the selected part of this image' });
   };
 
   return (
-    <div style={{ position: 'relative', width: '100%', height: '100%' }}>
+    <div style={{ position: 'relative', width: '100%', flex: 1, minHeight: 0 }}>
+      {isDrawingBox && (
+        <div className="box-select-banner" role="status">
+          <span>Drag a rectangle over any part of this image to query it</span>
+          <button type="button" className="btn btn-sm" onClick={() => setIsDrawingBox(false)}>
+            Cancel
+          </button>
+        </div>
+      )}
       <div className="pdf-scroll-area" ref={scrollRef}>
         {loading && (
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px', padding: '60px', color: 'var(--text-secondary)' }}>

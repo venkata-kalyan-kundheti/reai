@@ -5,32 +5,51 @@ import { getWalkthroughSteps } from '../../lib/segmentIndex.js';
 import { useWalkthrough } from '../../hooks/useWalkthrough.js';
 
 /** "Play workflow": steps through the diagram one highlighted part at a time. */
-export function WalkthroughControls() {
+export function WalkthroughControls({ variant = 'bar' }) {
   const segments = useDocStore((s) => s.segments);
-  const { walkthrough, startWalkthrough, pauseWalkthrough, resumeWalkthrough, stepWalkthrough, stopWalkthrough } = useViewStore();
-  useWalkthrough();
+  const {
+    walkthrough,
+    startWalkthrough,
+    pauseWalkthrough,
+    resumeWalkthrough,
+    stepWalkthrough,
+    stopWalkthrough,
+    setActiveAiTab,
+  } = useViewStore();
+
+  // Only register the walkthrough timer loop once (in the primary bar instance)
+  useWalkthrough(variant !== 'trigger');
 
   const steps = getWalkthroughSteps(segments);
   const active = walkthrough.steps.length > 0;
   if (!steps.length && !active) return null;
 
-  if (!active) {
+  if (variant === 'trigger') {
+    if (active) return null;
     return (
-      <div className="walk-bar">
-        <span className="walk-title">Diagram workflow · {steps.length} steps</span>
-        <button className="btn btn-sm btn-primary" onClick={() => startWalkthrough(steps.map((s) => s.segmentId))}>
-          ▶ Play
-        </button>
-      </div>
+      <button
+        type="button"
+        className="btn btn-sm walk-trigger-btn"
+        onClick={() => {
+          setActiveAiTab('response');
+          startWalkthrough(steps.map((s) => s.segmentId));
+        }}
+        title={`Play step-by-step diagram walkthrough (${steps.length} steps)`}
+      >
+        <span aria-hidden="true">▶</span>
+        <span>Tour · {steps.length}</span>
+      </button>
     );
   }
+
+  if (!active) return null;
 
   return (
     <div className="walk-bar walk-bar-active">
       <span className="walk-title">
         Step {walkthrough.index + 1} of {walkthrough.steps.length}
       </span>
-      <div style={{ display: 'flex', gap: '6px' }}>
+      <div style={{ display: 'flex', gap: '5px' }}>
         <button className="btn btn-sm" onClick={() => stepWalkthrough(-1)} disabled={walkthrough.index === 0} title="Previous step">
           ◀
         </button>

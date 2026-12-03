@@ -2,7 +2,7 @@ import express from 'express';
 import helmet from 'helmet';
 import cors from 'cors';
 import cookieParser from 'cookie-parser';
-import { env } from './config/env.js';
+import { env, getLlmApiKeys, getVisionApiKeys } from './config/env.js';
 import { guestAuth } from './middleware/guestAuth.js';
 import { notFound, errorHandler } from './middleware/errorHandler.js';
 import documentsRoutes from './routes/documents.routes.js';
@@ -40,7 +40,13 @@ app.get('/api/health', (req, res) => {
 // Handy to see why a request is waiting. Disabled in production.
 app.get('/api/health/llm', (req, res) => {
   if (env.NODE_ENV === 'production') return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Not found' } });
-  res.json({ provider: env.LLM_PROVIDER, model: env.LLM_MODEL, fallback: env.LLM_FALLBACK_MODEL, schedulers: allSchedulerStats() });
+  res.json({
+    provider: env.LLM_PROVIDER,
+    model: env.LLM_MODEL,
+    fallback: env.LLM_FALLBACK_MODEL,
+    keyPools: { llm: getLlmApiKeys().length, vision: getVisionApiKeys().length },
+    schedulers: allSchedulerStats(),
+  });
 });
 
 app.use(guestAuth);

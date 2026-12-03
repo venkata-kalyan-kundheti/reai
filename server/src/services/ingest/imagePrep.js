@@ -2,7 +2,8 @@ import { loadCanvas } from './figures.js';
 import { detectFileType, readImageSize } from '../../utils/fileType.js';
 import { HttpError } from '../../utils/httpError.js';
 
-export const MAX_SIDE = 2000; // longest side after normalisation
+export const MAX_SIDE = 2000; // longest side after normalisation for viewer display
+export const MAX_VISION_SIDE = 4400; // keep high-resolution copy in memory for zoomed sub-region crops
 export const MAX_PIXELS = 50_000_000; // refuse to decode anything bigger (decompression bomb guard)
 export const MIN_SIDE = 32;
 const PNG_TO_JPEG_BYTES = 4 * 1024 * 1024;
@@ -28,7 +29,7 @@ export function validateImageHeader(buf) {
  * downscale to MAX_SIDE -> re-encode. The returned image is THE image the user sees and that the
  * vision model sees, so every normalized box refers to the same pixels everywhere.
  */
-export async function normalizeImage(buf) {
+export async function normalizeImage(buf, { maxSide = MAX_SIDE, pngLimitBytes = PNG_TO_JPEG_BYTES } = {}) {
   const canvasMod = await loadCanvas();
   if (!canvasMod) {
     throw new HttpError(501, 'IMAGES_UNAVAILABLE', 'Image support needs @napi-rs/canvas on the server (run npm install).');
@@ -42,7 +43,7 @@ export async function normalizeImage(buf) {
     throw new HttpError(422, 'BAD_IMAGE', 'This image is damaged or in an unsupported variant.');
   }
 
-  const scale = Math.min(1, MAX_SIDE / Math.max(img.width, img.height));
+  const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
   const width = Math.max(1, Math.round(img.width * scale));
   const height = Math.max(1, Math.round(img.height * scale));
 
@@ -64,11 +65,19 @@ export async function normalizeImage(buf) {
     buffer = canvas.toBuffer('image/png');
     mimeType = 'image/png';
     ext = 'png';
-    if (buffer.length > PNG_TO_JPEG_BYTES) {
+    if (buffer.length > pngLimitBytes) {
       buffer = canvas.toBuffer('image/jpeg', 90);
       mimeType = 'image/jpeg';
       ext = 'jpg';
     }
   }
   return { buffer, mimeType, ext, width, height, originalWidth: img.width, originalHeight: img.height };
+}
+
+/**
+ * Decode and normalize up to `MAX_VISION_SIDE` in memory so Stage 2 crops and pixel refinement
+ * operate on native crisp diagram pixels even when the display copy is capped at `MAX_SIDE`.
+ */
+export async function prepareHighResForVision(buf, { maxSide = MAX_VISION_SIDE } = {}) {
+  return normalizeImage(buf, { maxSide, pngLimitBytes: 16 * 1024 * 1024 });
 }

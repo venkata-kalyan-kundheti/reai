@@ -1,51 +1,77 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { useViewStore } from '../../store/useViewStore.js';
-import { pxToNorm } from '../../lib/geometry.js';
+import { pxToNorm, normToPx } from '../../lib/geometry.js';
 
 export function BoxSelectLayer({ pageNumber, pageWidth, pageHeight, onBoxDrawn }) {
   const { isDrawingBox, selectionBox } = useViewStore();
   const [dragStart, setDragStart] = useState(null);
   const [currentDrag, setCurrentDrag] = useState(null);
   const containerRef = useRef(null);
+  const dragRef = useRef({ start: null, current: null });
 
-  if (!isDrawingBox && (!selectionBox || selectionBox.page !== pageNumber)) return null;
-
-  const handleMouseDown = (e) => {
-    if (!isDrawingBox) return;
-    const rect = containerRef.current.getBoundingClientRect();
-    const startX = e.clientX - rect.left;
-    const startY = e.clientY - rect.top;
-    setDragStart({ x: startX, y: startY });
-    setCurrentDrag({ x: startX, y: startY });
-  };
-
-  const handleMouseMove = (e) => {
-    if (!dragStart) return;
-    const rect = containerRef.current.getBoundingClientRect();
-    const curX = Math.max(0, Math.min(pageWidth, e.clientX - rect.left));
-    const curY = Math.max(0, Math.min(pageHeight, e.clientY - rect.top));
-    setCurrentDrag({ x: curX, y: curY });
-  };
-
-  const handleMouseUp = () => {
-    if (!dragStart || !currentDrag) {
-      setDragStart(null);
-      setCurrentDrag(null);
-      return;
-    }
-
-    const minX = Math.min(dragStart.x, currentDrag.x);
-    const minY = Math.min(dragStart.y, currentDrag.y);
-    const width = Math.abs(currentDrag.x - dragStart.x);
-    const height = Math.abs(currentDrag.y - dragStart.y);
-
-    if (width > 10 && height > 10) {
-      const norm = pxToNorm({ left: minX, top: minY, width, height }, pageWidth, pageHeight);
-      onBoxDrawn?.({ page: pageNumber, rect: norm });
-    }
-
+  const finishDrag = useCallback(() => {
+    const { start, current } = dragRef.current;
+    dragRef.current = { start: null, current: null };
     setDragStart(null);
     setCurrentDrag(null);
+
+    if (!start || !current) return;
+
+    const rect = containerRef.current?.getBoundingClientRect();
+    const w = rect?.width || pageWidth;
+    const h = rect?.height || pageHeight;
+    const minX = Math.min(start.x, current.x);
+    const minY = Math.min(start.y, current.y);
+    const width = Math.abs(current.x - start.x);
+    const height = Math.abs(current.y - start.y);
+
+    if (width >= 6 && height >= 6 && w > 0 && h > 0) {
+      const norm = pxToNorm({ left: minX, top: minY, width, height }, w, h);
+      onBoxDrawn?.({ page: pageNumber, rect: norm });
+    }
+  }, [onBoxDrawn, pageHeight, pageNumber, pageWidth]);
+
+  useEffect(() => {
+    if (!dragStart) return undefined;
+
+    const onWindowMove = (e) => {
+      const rect = containerRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const curX = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+      const curY = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
+      const next = { x: curX, y: curY };
+      dragRef.current.current = next;
+      setCurrentDrag(next);
+    };
+
+    const onWindowUp = (e) => {
+      e.stopPropagation();
+      finishDrag();
+    };
+
+    window.addEventListener('mousemove', onWindowMove);
+    window.addEventListener('mouseup', onWindowUp);
+    return () => {
+      window.removeEventListener('mousemove', onWindowMove);
+      window.removeEventListener('mouseup', onWindowUp);
+    };
+  }, [dragStart, finishDrag]);
+
+  const hasSavedBox = selectionBox && selectionBox.page === pageNumber && selectionBox.rect;
+  if (!isDrawingBox && !hasSavedBox) return null;
+
+  const handleMouseDown = (e) => {
+    if (!isDrawingBox || e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    window.getSelection()?.removeAllRanges();
+    const rect = containerRef.current.getBoundingClientRect();
+    const startX = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+    const startY = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
+    const pt = { x: startX, y: startY };
+    dragRef.current = { start: pt, current: pt };
+    setDragStart(pt);
+    setCurrentDrag(pt);
   };
 
   const currentBox =
@@ -56,11 +82,14 @@ export function BoxSelectLayer({ pageNumber, pageWidth, pageHeight, onBoxDrawn }
           width: Math.abs(currentDrag.x - dragStart.x),
           height: Math.abs(currentDrag.y - dragStart.y),
         }
+      : hasSavedBox
+      ? normToPx(selectionBox.rect, pageWidth, pageHeight)
       : null;
 
   return (
     <div
       ref={containerRef}
+      className="box-select-layer"
       style={{
         position: 'absolute',
         top: 0,
@@ -68,14 +97,17 @@ export function BoxSelectLayer({ pageNumber, pageWidth, pageHeight, onBoxDrawn }
         width: '100%',
         height: '100%',
         cursor: isDrawingBox ? 'crosshair' : 'default',
-        zIndex: 10,
+        pointerEvents: isDrawingBox ? 'auto' : 'none',
+        zIndex: 20,
       }}
       onMouseDown={handleMouseDown}
-      onMouseMove={handleMouseMove}
-      onMouseUp={handleMouseUp}
+      onClick={(e) => {
+        if (isDrawingBox) e.stopPropagation();
+      }}
     >
       {currentBox && (
         <div
+          className="box-select-rect"
           style={{
             position: 'absolute',
             left: `${currentBox.left}px`,

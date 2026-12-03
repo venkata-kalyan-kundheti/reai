@@ -13,9 +13,10 @@ import path from 'node:path';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
 import { env } from '../src/config/env.js';
 import { detectFileType, IMAGE_TYPES } from '../src/utils/fileType.js';
-import { normalizeImage } from '../src/services/ingest/imagePrep.js';
+import { normalizeImage, prepareHighResForVision, MAX_SIDE } from '../src/services/ingest/imagePrep.js';
 import { analyzeWholeImage } from '../src/services/ingest/imagePipeline.js';
 import { refineAnalysis, refineItems } from '../src/services/vision/refine.js';
+import { enrichWithArrowPass } from '../src/services/vision/arrows.js';
 import { getVisionProvider } from '../src/services/vision/index.js';
 import { normalizeRegions, snapRegionsToText, iou } from '../src/services/vision/regions.js';
 import { extractText } from '../src/services/ingest/extractText.js';
@@ -53,7 +54,20 @@ async function draw(buffer, items, outPath) {
     g.setLineDash([]);
     g.strokeStyle = '#16a34a';
     g.lineWidth = 3;
-    g.strokeRect(...px(it.refined));
+    if (it.pathType === 'polyline' && it.polygon?.length >= 2) {
+      g.beginPath();
+      g.moveTo(it.polygon[0].x * img.width, it.polygon[0].y * img.height);
+      for (let k = 1; k < it.polygon.length; k++) g.lineTo(it.polygon[k].x * img.width, it.polygon[k].y * img.height);
+      g.stroke();
+    } else if (it.pathType === 'polygon' && it.polygon?.length >= 3) {
+      g.beginPath();
+      g.moveTo(it.polygon[0].x * img.width, it.polygon[0].y * img.height);
+      for (let k = 1; k < it.polygon.length; k++) g.lineTo(it.polygon[k].x * img.width, it.polygon[k].y * img.height);
+      g.closePath();
+      g.stroke();
+    } else {
+      g.strokeRect(...px(it.refined));
+    }
     g.fillStyle = '#16a34a';
     g.fillText(`${i + 1}`, it.refined.x * img.width + 3, it.refined.y * img.height + 14);
   });
@@ -77,11 +91,32 @@ const type = detectFileType(buf);
 
 if (IMAGE_TYPES.has(type)) {
   const image = await normalizeImage(buf);
-  const analysis = await analyzeWholeImage({ provider, buffer: image.buffer, mimeType: image.mimeType, width: image.width, height: image.height });
-  const refined = flag('no-refine') ? analysis : await refineAnalysis(image.buffer, analysis);
+  const highRes = Math.max(image.originalWidth, image.originalHeight) > MAX_SIDE
+    ? await prepareHighResForVision(buf)
+    : image;
+  const analysis = await analyzeWholeImage({
+    provider,
+    buffer: image.buffer,
+    cropBuffer: highRes.buffer,
+    mimeType: image.mimeType,
+    width: image.width,
+    height: image.height,
+    cropWidth: highRes.width,
+    cropHeight: highRes.height,
+  });
+  const refined = flag('no-refine') ? analysis : await refineAnalysis(highRes.buffer, analysis);
+  const arrowRegions = await enrichWithArrowPass({ provider, imageBuffer: highRes.buffer, regions: refined.regions });
   const all = [
     ...analysis.textBlocks.map((b, i) => ({ label: b.text, role: 'text', raw: b.rect, refined: refined.textBlocks[i].rect, refinedKind: refined.textBlocks[i].refined })),
-    ...analysis.regions.map((r, i) => ({ label: r.label, role: r.role || 'region', raw: r.rect, refined: refined.regions[i].rect, refinedKind: refined.regions[i].refined })),
+    ...arrowRegions.map((r) => ({
+      label: r.label,
+      role: r.role || 'region',
+      raw: r.rect,
+      refined: r.rect,
+      polygon: r.polygon,
+      pathType: r.pathType,
+      refinedKind: r.refined || (r.fromTempId ? 'arrow-pass' : undefined),
+    })),
   ];
   await draw(image.buffer, all, path.join(outDir, `${base}.png`));
   report(base, all);
@@ -102,8 +137,16 @@ if (IMAGE_TYPES.has(type)) {
     const raw = await provider.extractRegions({ imageBuffer: image.buffer, mimeType: image.mimeType, page: fp.page, textHints: pageChunks.map((c) => c.text.slice(0, 160)), textChunks: pageChunks });
     const modelRegions = normalizeRegions(raw, fp.page);
     const snapped = snapRegionsToText(modelRegions, pageChunks);
-    const refined = flag('no-refine') ? snapped : await refineItems(image.buffer, snapped.map((r) => ({ rect: r.rect, role: r.role })));
-    const all = modelRegions.map((r, i) => ({ label: r.label, role: r.role, raw: r.rect, refined: refined[i].rect, refinedKind: refined[i].refined || (snapped[i].snapped ? 'text-snap' : undefined) }));
+    const refined = flag('no-refine') ? snapped : await refineItems(image.buffer, snapped.map((r) => ({ rect: r.rect, role: r.role, shapeType: r.shapeType })));
+    const all = modelRegions.map((r, i) => ({
+      label: r.label,
+      role: r.role,
+      raw: r.rect,
+      refined: refined[i].rect,
+      polygon: refined[i].polygon,
+      pathType: refined[i].pathType,
+      refinedKind: refined[i].refined || (snapped[i].snapped ? 'text-snap' : undefined),
+    }));
     await draw(image.buffer, all, path.join(outDir, `${base}-p${fp.page}.png`));
     console.log(`\npage ${fp.page}`);
     report(`${base}-p${fp.page}`, all);

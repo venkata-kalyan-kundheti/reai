@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { buildOutline, rankByKeywords, assembleContext, chunksInRegion } from './context.js';
+import { buildOutline, rankByKeywords, assembleContext, chunksInRegion, dedupeDiagramTextChunks } from './context.js';
 import { sectionChunks, targetSegmentCount } from './sectioning.js';
+import { buildAskPrompt } from '../llm/prompts.js';
 
 const mk = (i, text, type = 'paragraph', page = 1, bbox = { x: 0.1, y: 0.1 * (i % 9), w: 0.8, h: 0.05 }) => ({
   chunkId: `c_${page}_${i}`, page, order: i, type, text, bbox,
@@ -43,6 +44,52 @@ describe('context helpers', () => {
       { x: 0, y: 0, w: 1, h: 0.3 }
     );
     expect(hit.map((c) => c.chunkId)).toEqual(['c_1_1']);
+  });
+
+  it('ranks tight inner matches ahead of broad outer containers in chunksInRegion', () => {
+    const outerContainer = {
+      chunkId: 'r_1_0',
+      page: 1,
+      order: 0,
+      type: 'image_region',
+      regionRole: 'container',
+      text: 'RAG Pipeline container',
+      bbox: { x: 0.1, y: 0.4, w: 0.8, h: 0.5 },
+    };
+    const targetNode = {
+      chunkId: 'r_1_3',
+      page: 1,
+      order: 3,
+      type: 'image_region',
+      regionRole: 'node',
+      text: 'Vector Database',
+      bbox: { x: 0.2, y: 0.5, w: 0.15, h: 0.15 },
+    };
+    const hit = chunksInRegion([outerContainer, targetNode], 1, { x: 0.19, y: 0.49, w: 0.17, h: 0.17 });
+    expect(hit.map((c) => c.chunkId)).toEqual(['r_1_3', 'r_1_0']);
+  });
+
+  it('includes drawn selection box coordinates and visual instructions in buildAskPrompt', () => {
+    const prompt = buildAskPrompt({
+      question: 'Explain this box',
+      selectionRect: { page: 1, rect: { x: 0.2, y: 0.4, w: 0.3, h: 0.2 } },
+      chunks: [],
+      hasVisualCrop: true,
+    });
+    expect(prompt).toContain('USER DRAWN SELECTION BOX: Page 1, horizontal 20%–50%, vertical 40%–60%');
+    expect(prompt).toContain('Inspect the attached zoomed crop');
+    expect(prompt).toContain('rely directly on the attached visual selection crop');
+  });
+
+  it('suppresses fragmented diagram text chunks covered by extracted image_region boxes while preserving headings and prose', () => {
+    const mixed = [
+      mk(0, 'Architecture', 'heading', 1, { x: 0.05, y: 0.02, w: 0.5, h: 0.04 }),
+      mk(1, 'ALU', 'paragraph', 1, { x: 0.3, y: 0.3, w: 0.08, h: 0.03 }),
+      mk(2, 'Figure 1 shows the processor datapath in detail.', 'caption', 1, { x: 0.1, y: 0.72, w: 0.6, h: 0.03 }),
+      { chunkId: 'r_1_0', page: 1, order: 3, type: 'image_region', text: 'CPU Diagram', bbox: { x: 0.1, y: 0.15, w: 0.8, h: 0.5 } },
+    ];
+    const filtered = dedupeDiagramTextChunks(mixed);
+    expect(filtered.map((c) => c.chunkId)).toEqual(['c_1_0', 'c_1_2', 'r_1_0']);
   });
 });
 

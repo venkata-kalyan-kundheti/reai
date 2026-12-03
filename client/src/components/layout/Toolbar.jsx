@@ -10,6 +10,10 @@ export function Toolbar() {
     zoomOut,
     pointingEnabled,
     togglePointing,
+    regionLabelsEnabled,
+    toggleRegionLabels,
+    highlightMode,
+    toggleHighlightMode,
     swapSides,
     isDrawingBox,
     setIsDrawingBox,
@@ -48,12 +52,31 @@ export function Toolbar() {
       </button>
 
       <button
+        className={`btn btn-sm ${pointingEnabled && highlightMode === 'spotlight' ? 'btn-active' : ''}`}
+        onClick={toggleHighlightMode}
+        title="Switch highlight style: Spotlight (blue for 1s then darkens surroundings) or Blue Box Shade"
+      >
+        <span>{highlightMode === 'spotlight' ? '🔦' : '🟦'}</span>
+        {highlightMode === 'spotlight' ? 'Spotlight' : 'Blue Box'}
+      </button>
+
+      <button
+        className={`btn btn-sm ${pointingEnabled && regionLabelsEnabled ? 'btn-active' : ''}`}
+        onClick={toggleRegionLabels}
+        disabled={!pointingEnabled}
+        title="Show or hide floating component name labels without turning off highlights"
+      >
+        <span>{regionLabelsEnabled ? '🏷️' : '🚫'}</span>
+        Labels {regionLabelsEnabled ? 'On' : 'Off'}
+      </button>
+
+      <button
         className={`btn btn-sm ${isDrawingBox ? 'btn-active' : ''}`}
         onClick={() => setIsDrawingBox(!isDrawingBox)}
-        title="Draw box on PDF to ask a question"
+        title={isDrawingBox ? 'Cancel box selection (or drag on the page)' : 'Draw a box on the PDF or image to ask a question'}
       >
         <span>⬚</span>
-        Select Box
+        {isDrawingBox ? 'Drawing Box…' : 'Select Box'}
       </button>
 
       <button className="btn btn-sm" onClick={swapSides} title="Swap Panes">

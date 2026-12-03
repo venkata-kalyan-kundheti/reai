@@ -46,10 +46,10 @@ export function useGenerationStream(generationId) {
           timer = setTimeout(async () => {
             if (closed) return;
             try {
-              const { generation } = await fetchGeneration(generationId);
+              const { generation, documentFollowups } = await fetchGeneration(generationId);
               if (closed) return;
               if (generation.status === 'streaming' || generation.status === 'pending') connect();
-              else setGeneration(generation); // done or failed: just show the saved result
+              else setGeneration(generation, documentFollowups); // done or failed: just show the saved result
             } catch {
               connect();
             }

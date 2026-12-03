@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { env } from '../../config/env.js';
-import { _setAiForTests, generateStream } from './geminiProvider.js';
+import { _setAiForTests, generateStream, schedulerFor, keyTag } from './geminiProvider.js';
 import { _resetSchedulersForTests } from './gemini/scheduler.js';
 
 const apiErr = (status, message) => Object.assign(new Error(message), { status });
@@ -233,5 +233,49 @@ describe('vision call settings', () => {
     expect(await p).toBe('ok');
     expect(ai.calls[0].config.mediaResolution).toBeDefined();
     expect(ai.calls[1].config.mediaResolution).toBeUndefined();
+  });
+});
+
+describe('multi-key pooling and isolation', () => {
+  it('isolates schedulers by (apiKey, model) and fails over across keys before downgrading model', async () => {
+    env.LLM_FALLBACK_MODEL = 'fallback-lite';
+    const usedKeys = [];
+    const perKeyAi = (k) => ({
+      models: {
+        async generateContentStream(req) {
+          usedKeys.push({ key: k, model: req.model });
+          if (k === 'key-one') {
+            throw apiErr(429, 'GenerateRequestsPerDayPerProjectPerModel-FreeTier exceeded');
+          }
+          return (async function* () {
+            yield chunk('ok from key two', { finishReason: 'STOP' });
+          })();
+        },
+      },
+    });
+    _setAiForTests(perKeyAi);
+
+    const meta = {};
+    const notices = [];
+    const p = collect(
+      generateStream({
+        ...base,
+        apiKeys: ['key-one', 'key-two'],
+        primaryKeyCount: 2,
+        meta,
+        onNotice: (n) => notices.push(n),
+      })
+    );
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await p).toBe('ok from key two');
+    expect(meta.model).toBe('primary-flash'); // stayed on primary model instead of degrading
+    expect(meta.keyTag).toBe(keyTag('key-two'));
+    expect(usedKeys).toEqual([
+      { key: 'key-one', model: 'primary-flash' },
+      { key: 'key-two', model: 'primary-flash' },
+    ]);
+    expect(notices.some((n) => n.type === 'key_failover')).toBe(true);
+    expect(schedulerFor('primary-flash', 'key-one').blockedUntil).toBeGreaterThan(Date.now());
+    expect(schedulerFor('primary-flash', 'key-two').blockedUntil).toBe(0);
   });
 });

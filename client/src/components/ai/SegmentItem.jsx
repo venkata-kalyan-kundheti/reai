@@ -3,6 +3,36 @@ import { SourceBadge } from './SourceBadge.jsx';
 import { useViewStore } from '../../store/useViewStore.js';
 import { useScrollSync } from '../../hooks/useScrollSync.js';
 
+function renderInlineMarkdown(text) {
+  const str = String(text || '');
+  const tokens = str.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  return tokens.map((tok, i) => {
+    if (tok.startsWith('**') && tok.endsWith('**') && tok.length > 4) {
+      return <strong key={i} style={{ color: '#ffffff', fontWeight: 600 }}>{tok.slice(2, -2)}</strong>;
+    }
+    if (tok.startsWith('`') && tok.endsWith('`') && tok.length > 2) {
+      return <code key={i} className="segment-inline-code">{tok.slice(1, -1)}</code>;
+    }
+    return tok;
+  });
+}
+
+function renderFormattedText(text, boldLeadPrefix = false) {
+  const str = String(text || '');
+  if (boldLeadPrefix && !str.startsWith('**')) {
+    const colonIdx = str.indexOf(': ');
+    if (colonIdx > 1 && colonIdx <= 48 && !str.slice(0, colonIdx).includes('.')) {
+      return (
+        <>
+          <strong style={{ color: '#ffffff', fontWeight: 600 }}>{str.slice(0, colonIdx + 1)}</strong>{' '}
+          {renderInlineMarkdown(str.slice(colonIdx + 2))}
+        </>
+      );
+    }
+  }
+  return renderInlineMarkdown(str);
+}
+
 export function SegmentItem({ segment, onSimplify }) {
   const {
     activeSegmentId,
@@ -23,64 +53,81 @@ export function SegmentItem({ segment, onSimplify }) {
     }
   };
 
+  const badges = segment.sources?.length > 0 ? (
+    <span className="source-badge-list">
+      {segment.sources.map((sId) => (
+        <SourceBadge key={sId} chunkId={sId} />
+      ))}
+    </span>
+  ) : null;
+
   const renderContent = () => {
     switch (segment.type) {
       case 'heading': {
         const HeadingTag = `h${Math.min(3, segment.depth || 1)}`;
         return (
           <HeadingTag className={`segment-heading-${segment.depth || 1}`}>
-            {segment.text}
+            {renderFormattedText(segment.text)}
+            {badges}
           </HeadingTag>
         );
       }
       case 'bullet':
-        return <div className="segment-bullet">{segment.text}</div>;
+        return (
+          <div className="segment-bullet">
+            <div>
+              {renderFormattedText(segment.text, true)}
+              {badges}
+            </div>
+          </div>
+        );
       case 'step':
         return (
           <div className="segment-step">
-            <span style={{ color: 'var(--accent-primary)', fontWeight: 700 }}>{segment.order + 1}.</span>
-            <span>{segment.text}</span>
+            <span className="segment-step-num">{segment.order + 1}.</span>
+            <div>
+              {renderFormattedText(segment.text, true)}
+              {badges}
+            </div>
           </div>
         );
       case 'paragraph':
       default:
-        return <div className="segment-paragraph">{segment.text}</div>;
+        return (
+          <div className="segment-paragraph">
+            {renderFormattedText(segment.text)}
+            {badges}
+          </div>
+        );
     }
   };
 
   return (
     <div
       id={`segment-${segment.segmentId}`}
-      className={`segment-item ${isActive ? 'active' : ''} ${isHovered ? 'hovered' : ''}`}
+      className={`segment-item segment-kind-${segment.type} ${isActive ? 'active' : ''} ${isHovered ? 'hovered' : ''}`}
       onClick={handleClick}
       onMouseEnter={() => setHoveredSegmentId(segment.segmentId)}
       onMouseLeave={() => setHoveredSegmentId(null)}
       role="button"
       tabIndex={0}
     >
-      <div style={{ display: 'inline' }}>
-        {renderContent()}
-        {segment.sources?.length > 0 && (
-          <span className="source-badge-list">
-            {segment.sources.map((sId) => (
-              <SourceBadge key={sId} chunkId={sId} />
-            ))}
-          </span>
-        )}
-      </div>
+      {renderContent()}
 
-      <div className="segment-actions">
-        <button
-          className="btn btn-sm"
-          onClick={(e) => {
-            e.stopPropagation();
-            onSimplify?.(segment);
-          }}
-          title="Explain this concept with simpler terms or an everyday analogy"
-        >
-          💡 I didn't get this
-        </button>
-      </div>
+      {segment.type !== 'heading' && (
+        <div className="segment-actions">
+          <button
+            className="segment-action-btn"
+            onClick={(e) => {
+              e.stopPropagation();
+              onSimplify?.(segment);
+            }}
+            title="Explain this concept with simpler terms or an everyday analogy"
+          >
+            💡 Explain simpler
+          </button>
+        </div>
+      )}
     </div>
   );
 }

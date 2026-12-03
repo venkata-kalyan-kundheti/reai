@@ -11,7 +11,7 @@ export const chunkSchema = z.object({
   chunkId: z.string(),
   page: z.number().int().min(1),
   order: z.number().int().min(0),
-  type: z.enum(['heading', 'paragraph', 'list_item', 'caption', 'image_region']),
+  type: z.enum(['heading', 'paragraph', 'list_item', 'caption', 'table', 'image_region']),
   text: z.string(),
   rects: z.array(rectSchema),
   bbox: rectSchema,

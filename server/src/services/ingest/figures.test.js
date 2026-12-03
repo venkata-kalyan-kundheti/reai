@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import path from 'node:path';
-import { openForRender, findFigurePages, renderPageJpeg, loadCanvas } from './figures.js';
+import { openForRender, findFigurePages, renderPageJpeg, renderPageClipJpeg, loadCanvas } from './figures.js';
 import { extractText } from './extractText.js';
 import { buildLines, medianFontSize, buildChunksForPage } from './buildChunks.js';
 import { orderLines } from './detectColumns.js';
@@ -33,6 +33,9 @@ describe('figure detection + rendering', () => {
     expect(img.buffer.subarray(0, 2).toString('hex')).toBe('ffd8'); // JPEG magic
     expect(Math.max(img.width, img.height)).toBeLessThanOrEqual(1600);
     expect(img.buffer.length).toBeGreaterThan(5000);
+    const clip = await renderPageClipJpeg(pdf, 1, { x: 0.1, y: 0.15, w: 0.7, h: 0.45 });
+    expect(clip.buffer.subarray(0, 2).toString('hex')).toBe('ffd8');
+    expect(clip.width).toBeGreaterThan(400);
     await pdf.destroy();
   });
 });

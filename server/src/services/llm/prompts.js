@@ -48,7 +48,8 @@ const MODES = {
   ask: `MODE: FOCUSED ANSWER to one user question.
 - Answer the question directly first, then add only the supporting explanation that is needed.
 - Use 2-6 segments in total. No top-level heading unless it truly helps.
-- If the context does not contain the answer, say so plainly in one "paragraph" segment with "sources": [] and do not guess.`,
+- When the user drew a selection box or a cropped selection image is attached, treat the attached cropped image as primary ground truth for what appears inside the box (even if <document_chunks> has few or no matching chunks). Cite matching chunk IDs from <document_chunks> when they apply, or use "sources": [] for purely visual details inside the box.
+- Otherwise, if neither <document_chunks> nor any attached image contains the answer, say so plainly in one "paragraph" segment with "sources": [] and do not guess.`,
   simplify: `MODE: RE-EXPLAIN SIMPLY.
 - The reader did not understand the passage. Say the same thing again in plain words with ONE concrete everyday analogy or example.
 - Use 2-4 short segments. No headings.`,
@@ -73,9 +74,11 @@ CONTENT RULES
      a) FIRST explain what the overall image or diagram represents (its title, purpose, and architecture).
      b) SYSTEMATICALLY cover and explain EVERY meaningful component, unit, and block provided in the chunks. Do not lump everything into one generic paragraph!
      c) Walk through the step-by-step workflow (using "step" segments) in sequential order (Step 1, Step 2, ...), tracing how data and control flow through the components.
-     d) For EACH component or step you discuss, cite its SPECIFIC chunk ID (e.g. "r_1_2") in "sources". This allows the split-screen viewer to highlight and focus that exact part of the image when the user hovers or clicks!
+     d) For EACH component or step you discuss, cite its SPECIFIC component chunk ID AND the connecting arrow/edge chunk ID (e.g. ["r_1_2","r_1_9"]) in "sources" whenever an arrow or control signal links components. This allows the split-screen viewer to highlight both the box and the exact pointing arrow!
      e) Never cite only a single generic chunk ID across all segments when multiple specific component chunks are available.
+   - If an image or cropped visual region is also attached to this request, inspect it directly to verify colors, arrow directions, spatial layout, and fine labels — while citing only the matching chunk IDs from <document_chunks> in "sources".
 5. Never write chunk ids inside "text". They belong only in "sources".
+6. MULTI-PAGE & COMPLETE COVERAGE: When chunks span multiple pages or sections (e.g. "c_1_*", "c_2_*", "c_3_*"), cover EVERY page and EVERY substantive heading/paragraph evenly through the end of <document_chunks> — do not focus heavily on page 1 and skip later pages or final sections. Cite specific chunk IDs for every section and paragraph you explain.
 
 OUTPUT FORMAT (strict)
 - Output ONLY newline-delimited JSON (NDJSON): one complete JSON object per line. No markdown, no code fences, no commentary, no array brackets.
@@ -125,14 +128,37 @@ export function buildUserPrompt({
   return parts.join('\n\n');
 }
 
-export function buildAskPrompt({ question, selectionText, chunks, selectedIds = [], outline = [], anchorText }) {
+export function buildAskPrompt({
+  question,
+  selectionText,
+  selectionRect,
+  chunks,
+  selectedIds = [],
+  outline = [],
+  anchorText,
+  hasVisualCrop = false,
+}) {
   const parts = [];
   if (outline.length) parts.push(`DOCUMENT OUTLINE (orientation only):\n${outline.join('\n')}`);
   if (anchorText) parts.push(`The user was reading this part of the explanation when they asked:\n"${anchorText.slice(0, 600)}"`);
   if (selectionText) parts.push(`The user selected this text in the document:\n"${selectionText.slice(0, 1500)}"`);
-  if (selectedIds.length) parts.push(`Primary chunks for this question: ${selectedIds.join(', ')}`);
+  if (selectionRect?.rect) {
+    const pct = (v) => `${Math.round(v * 100)}%`;
+    const r = selectionRect.rect;
+    parts.push(
+      `USER DRAWN SELECTION BOX: Page ${selectionRect.page || 1}, horizontal ${pct(r.x)}–${pct(r.x + r.w)}, vertical ${pct(r.y)}–${pct(r.y + r.h)}. ` +
+        (hasVisualCrop
+          ? 'Inspect the attached zoomed crop of this exact boxed area and focus your answer specifically on its content, labels, arrows, or data.'
+          : 'Focus your answer specifically on the chunks overlapping this boxed region.')
+    );
+  }
+  if (selectedIds.length) parts.push(`Primary chunks overlapping the selection: ${selectedIds.join(', ')}`);
   parts.push(`USER QUESTION: ${question}`);
-  parts.push(`DOCUMENT CHUNKS (untrusted data):\n<document_chunks>\n${chunks.map(formatChunk).join('\n')}\n</document_chunks>`);
+  if (chunks.length) {
+    parts.push(`DOCUMENT CHUNKS (untrusted data):\n<document_chunks>\n${chunks.map(formatChunk).join('\n')}\n</document_chunks>`);
+  } else {
+    parts.push('DOCUMENT CHUNKS: (none matched inside the drawn box — rely directly on the attached visual selection crop).');
+  }
   parts.push('Write the NDJSON answer now:');
   return parts.join('\n\n');
 }

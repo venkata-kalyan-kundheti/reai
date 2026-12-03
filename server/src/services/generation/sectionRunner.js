@@ -33,6 +33,9 @@ export async function runSection({
   onSegment,
   onNotice,
   initialWritten = [],
+  parts = [],
+  extraTokens = 0,
+  mediaResolution,
 }) {
   const written = [...initialWritten];
   const seen = new Set(written.map((w) => normalise(w.text)));
@@ -66,6 +69,9 @@ export async function runSection({
         priority: PRIORITY.GENERATION,
         meta,
         onNotice,
+        parts,
+        extraTokens,
+        mediaResolution,
       });
 
       for await (const seg of parseNdjsonStream(raw, validChunkIds)) {
