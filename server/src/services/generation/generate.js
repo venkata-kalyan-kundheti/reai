@@ -207,8 +207,9 @@ export async function runGeneration(generationId, { resume = false, parallel } =
       runner.emitEvent(id, 'progress', { sectionIndex: i + 1, sectionCount: sections.length, state: 'done' });
     }
 
-    await Generation.updateOne({ _id: gen._id }, { status: 'done', finishedAt: new Date() });
-    runner.emitEvent(id, 'done', { segmentCount: emitted.length, finishedAt: new Date(), calls: usageCalls, tokens: usageTokens });
+    const finishedAt = new Date();
+    await Generation.updateOne({ _id: gen._id }, { status: 'done', finishedAt });
+    runner.emitEvent(id, 'done', { segmentCount: emitted.length, finishedAt, calls: usageCalls, tokens: usageTokens });
   } catch (err) {
     if (lookahead) {
       lookahead.ac?.abort('stopped');

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Spinner } from '../common/Spinner.jsx';
+import { CloseIcon, ArrowUpIcon } from '../common/Icons.jsx';
 
 export function AskBar({
   onAsk,
@@ -68,10 +69,12 @@ export function AskBar({
                 border: 'none',
                 color: 'var(--text-secondary)',
                 cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
               }}
               aria-label="Clear selection"
             >
-              ✕
+              <CloseIcon size={13} />
             </button>
           </div>
         )}
@@ -93,7 +96,7 @@ export function AskBar({
             aria-label="Send question"
             title="Ask"
           >
-            {isLoading ? <Spinner size={16} color="#171717" /> : '↑'}
+            {isLoading ? <Spinner size={16} color="#171717" /> : <ArrowUpIcon size={15} />}
           </button>
         </form>
       </div>

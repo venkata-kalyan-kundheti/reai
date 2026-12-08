@@ -20,6 +20,8 @@ export function useGenerationStream(generationId) {
     let timer = null;
 
     const connect = () => {
+      if (closed) return;
+      unsubscribe?.();
       unsubscribe = connectGenerationStream(generationId, {
         onMeta: (m) => setStreamState({ status: 'streaming', error: null, progress: m.sectionCount ? { index: 0, count: m.sectionCount } : null }),
         onSegment: (seg) => {
@@ -51,7 +53,7 @@ export function useGenerationStream(generationId) {
               if (generation.status === 'streaming' || generation.status === 'pending') connect();
               else setGeneration(generation, documentFollowups); // done or failed: just show the saved result
             } catch {
-              connect();
+              if (!closed) connect();
             }
           }, 1500 * reconnects);
         },

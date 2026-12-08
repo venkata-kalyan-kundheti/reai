@@ -115,7 +115,8 @@ export function BoxSelectLayer({ pageNumber, pageWidth, pageHeight, onBoxDrawn }
             width: `${currentBox.width}px`,
             height: `${currentBox.height}px`,
             border: '2px dashed var(--accent-primary)',
-            backgroundColor: 'rgba(56, 189, 248, 0.2)',
+            backgroundColor: 'rgba(56, 189, 248, 0.16)',
+            boxShadow: '0 0 16px rgba(56, 189, 248, 0.22), inset 0 0 12px rgba(56, 189, 248, 0.12)',
             pointerEvents: 'none',
           }}
         />

@@ -37,8 +37,11 @@ export function useScrollSync() {
     let targetTab = null;
     if (segments.some((s) => s.segmentId === segmentId)) {
       targetTab = 'response';
-    } else if (followups.some((f) => f.answerSegments?.some((s) => s.segmentId === segmentId))) {
-      targetTab = 'queries';
+    } else {
+      const matchedFollowup = followups.find((f) => f.answerSegments?.some((s) => s.segmentId === segmentId));
+      if (matchedFollowup) {
+        targetTab = matchedFollowup.kind === 'simplify' ? 'simplify' : 'queries';
+      }
     }
 
     const scrollNow = () => {

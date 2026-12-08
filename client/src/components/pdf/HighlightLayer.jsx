@@ -4,6 +4,45 @@ import { useViewStore } from '../../store/useViewStore.js';
 import { normToPx, polyToSvgPoints, polylineToSvgPath, polyToSvgPath } from '../../lib/geometry.js';
 import { findSegmentById } from '../../lib/segmentIndex.js';
 import { layoutTagPills } from '../../lib/tagLayout.js';
+import { CrosshairIcon } from '../common/Icons.jsx';
+
+function highlightStrokeColor(className) {
+  if (className.includes('pinned')) return '#c084fc';
+  if (className.includes('active')) return '#fbbf24';
+  if (className.includes('cascade')) return '#22d3ee';
+  return '#38bdf8';
+}
+
+function polylineMidAnchor(poly, pageWidth, pageHeight) {
+  const midIdx = Math.floor(poly.length / 2);
+  const a = poly[Math.max(0, midIdx - 1)];
+  const b = poly[midIdx];
+  const mx = ((a.x + b.x) / 2) * pageWidth;
+  const my = ((a.y + b.y) / 2) * pageHeight;
+  return { left: mx - 6, top: my - 6, width: 12, height: 12 };
+}
+
+function renderPolylineHighlight(chunk, className, key, pageWidth, pageHeight, animated) {
+  const pathD = polylineToSvgPath(chunk.regionPolygon, pageWidth, pageHeight);
+  if (!pathD) return null;
+  const strokeColor = highlightStrokeColor(className);
+  return (
+    <g key={key}>
+      <path d={pathD} fill="none" stroke={strokeColor} strokeWidth="6" strokeOpacity="0.35" strokeLinecap="round" strokeLinejoin="round" />
+      <path
+        d={pathD}
+        fill="none"
+        stroke={strokeColor}
+        strokeWidth="2.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        className={animated ? 'arrow-flow-pulse' : ''}
+        strokeDasharray={animated ? '12 6' : 'none'}
+      />
+      {chunk.regionRole !== 'bus' && renderArrowhead(chunk.regionPolygon, pageWidth, pageHeight, strokeColor)}
+    </g>
+  );
+}
 
 export function HighlightLayer({ pageNumber, pageWidth, pageHeight }) {
   const uid = useId().replace(/:/g, '');
@@ -56,18 +95,9 @@ export function HighlightLayer({ pageNumber, pageWidth, pageHeight }) {
   const labelObstacles = [];
   let hasAnySpotlightTarget = false;
 
-  const polylineMidAnchor = (poly) => {
-    const midIdx = Math.floor(poly.length / 2);
-    const a = poly[Math.max(0, midIdx - 1)];
-    const b = poly[midIdx];
-    const mx = ((a.x + b.x) / 2) * pageWidth;
-    const my = ((a.y + b.y) / 2) * pageHeight;
-    return { left: mx - 6, top: my - 6, width: 12, height: 12 };
-  };
-
   const addObstacle = (chunk, isPolyline) => {
     if (isPolyline && chunk.regionPolygon?.length >= 2) {
-      labelObstacles.push(polylineMidAnchor(chunk.regionPolygon));
+      labelObstacles.push(polylineMidAnchor(chunk.regionPolygon, pageWidth, pageHeight));
       return;
     }
     for (const rect of chunk.rects?.length ? chunk.rects : [chunk.bbox]) {
@@ -81,7 +111,7 @@ export function HighlightLayer({ pageNumber, pageWidth, pageHeight }) {
     const labelText = chunk.label || (chunk.text ? chunk.text.split(':')[0] : null);
     if (!labelText) return;
     const anchorRect = isPolyline && chunk.regionPolygon?.length >= 2
-      ? polylineMidAnchor(chunk.regionPolygon)
+      ? polylineMidAnchor(chunk.regionPolygon, pageWidth, pageHeight)
       : normToPx(chunk.bbox, pageWidth, pageHeight);
     if (!anchorRect) return;
 
@@ -94,7 +124,7 @@ export function HighlightLayer({ pageNumber, pageWidth, pageHeight }) {
     pillRequests.push({
       chunkId: chunk.chunkId,
       label: labelText,
-      icon: chunk.regionSeq ? `#${chunk.regionSeq}` : '📍',
+      icon: chunk.regionSeq ? `#${chunk.regionSeq}` : 'pin',
       anchorRect,
       isEdge: isPolyline,
       priority: isPolyline ? priority - 0.5 : priority,
@@ -125,7 +155,9 @@ export function HighlightLayer({ pageNumber, pageWidth, pageHeight }) {
           className="region-tag-pill"
           style={{ left: `${p.left}px`, top: `${p.top}px`, maxWidth: `${p.width}px`, position: 'absolute' }}
         >
-          <span className="region-tag-icon">{p.icon}</span>
+          <span className="region-tag-icon">
+            {p.icon === 'pin' ? <CrosshairIcon size={10} /> : p.icon}
+          </span>
           <span className="region-tag-label">{p.label}</span>
         </div>
       );
@@ -141,24 +173,12 @@ export function HighlightLayer({ pageNumber, pageWidth, pageHeight }) {
     const isRegion = chunk.type === 'image_region';
     const isPolyline = isRegion && chunk.regionPathType === 'polyline' && chunk.regionPolygon?.length >= 2;
     const hasPolygon = isRegion && !isPolyline && chunk.regionPolygon?.length >= 3;
-    const strokeColor = className.includes('pinned') ? '#a855f7'
-      : className.includes('active') ? '#facc15'
-      : className.includes('cascade') ? '#06b6d4'
-      : '#38bdf8';
+    const strokeColor = highlightStrokeColor(className);
 
     if (isPolyline) {
-      const pathD = polylineToSvgPath(chunk.regionPolygon, pageWidth, pageHeight);
       holes.push({ polyline: chunk.regionPolygon });
-      if (pathD) {
-        svgElements.push(
-          <g key={`${keyPrefix}-${chunkId}-spotlight-polyline`}>
-            <path d={pathD} fill="none" stroke={strokeColor} strokeWidth="6" strokeOpacity="0.35" strokeLinecap="round" strokeLinejoin="round" />
-            <path d={pathD} fill="none" stroke={strokeColor} strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"
-              className="arrow-flow-pulse" strokeDasharray="12 6" />
-            {chunk.regionRole !== 'bus' && renderArrowhead(chunk.regionPolygon, pageWidth, pageHeight, strokeColor)}
-          </g>
-        );
-      }
+      const el = renderPolylineHighlight(chunk, className, `${keyPrefix}-${chunkId}-spotlight-polyline`, pageWidth, pageHeight, true);
+      if (el) svgElements.push(el);
     } else if (hasPolygon) {
       holes.push({ polygon: chunk.regionPolygon });
       const points = polyToSvgPoints(chunk.regionPolygon, pageWidth, pageHeight);
@@ -175,14 +195,15 @@ export function HighlightLayer({ pageNumber, pageWidth, pageHeight }) {
         );
       }
     } else {
-      for (const rect of chunk.rects?.length ? chunk.rects : [chunk.bbox]) {
+      const rects = chunk.rects?.length ? chunk.rects : [chunk.bbox];
+      rects.forEach((rect, rIdx) => {
         const px = normToPx(rect, pageWidth, pageHeight);
-        if (!px) continue;
+        if (!px) return;
         holes.push(px);
         if (isRegion) {
           svgElements.push(
             <rect
-              key={`${keyPrefix}-${chunkId}-spotlight-rect-${svgElements.length}`}
+              key={`${keyPrefix}-${chunkId}-spotlight-rect-${rIdx}`}
               x={px.left}
               y={px.top}
               width={px.width}
@@ -194,7 +215,7 @@ export function HighlightLayer({ pageNumber, pageWidth, pageHeight }) {
             />
           );
         }
-      }
+      });
     }
 
     addObstacle(chunk, isPolyline);
@@ -217,19 +238,9 @@ export function HighlightLayer({ pageNumber, pageWidth, pageHeight }) {
     const hasPolygon = isRegion && !isPolyline && chunk.regionPolygon?.length >= 3;
 
     if (isPolyline && chunk.regionPolygon?.length >= 2) {
-      const pathD = polylineToSvgPath(chunk.regionPolygon, pageWidth, pageHeight);
-      if (pathD) {
-        const strokeColor = className.includes('active') ? '#facc15' :
-                           className.includes('pinned') ? '#a855f7' :
-                           className.includes('cascade') ? '#06b6d4' : '#38bdf8';
-        svgElements.push(
-          <g key={`${keyPrefix}-${chunkId}-polyline`}>
-            <path d={pathD} fill="none" stroke={strokeColor} strokeWidth="6" strokeOpacity="0.3" strokeLinecap="round" strokeLinejoin="round" />
-            <path d={pathD} fill="none" stroke={strokeColor} strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"
-              className={isActive ? 'arrow-flow-pulse' : ''} strokeDasharray={isActive ? '12 6' : 'none'} />
-            {chunk.regionRole !== 'bus' && renderArrowhead(chunk.regionPolygon, pageWidth, pageHeight, strokeColor)}
-          </g>
-        );
+      const el = renderPolylineHighlight(chunk, className, `${keyPrefix}-${chunkId}-polyline`, pageWidth, pageHeight, isActive);
+      if (el) {
+        svgElements.push(el);
         if (!inBlueIntro && isActive) {
           holes.push({ polyline: chunk.regionPolygon });
         }
@@ -239,9 +250,7 @@ export function HighlightLayer({ pageNumber, pageWidth, pageHeight }) {
     } else if (hasPolygon && isRegion) {
       const points = polyToSvgPoints(chunk.regionPolygon, pageWidth, pageHeight);
       if (points) {
-        const strokeColor = className.includes('active') ? '#facc15' :
-                           className.includes('pinned') ? '#a855f7' :
-                           className.includes('cascade') ? '#06b6d4' : '#38bdf8';
+        const strokeColor = highlightStrokeColor(className);
         const fillOpacity = className.includes('active') ? 0.12 :
                            className.includes('pinned') ? 0.15 :
                            className.includes('cascade') ? 0.08 : 0.14;
@@ -259,20 +268,21 @@ export function HighlightLayer({ pageNumber, pageWidth, pageHeight }) {
       }
     } else {
       // CSS div rectangle
-      for (const rect of chunk.rects?.length ? chunk.rects : [chunk.bbox]) {
+      const rects = chunk.rects?.length ? chunk.rects : [chunk.bbox];
+      rects.forEach((rect, rIdx) => {
         const px = normToPx(rect, pageWidth, pageHeight);
-        if (!px) continue;
+        if (!px) return;
         if (!inBlueIntro && isRegion && isActive) {
           holes.push(px);
         }
         divElements.push(
           <div
-            key={`${keyPrefix}-${chunkId}-${divElements.length}`}
+            key={`${keyPrefix}-${chunkId}-${rIdx}`}
             className={`highlight-box ${className} ${isRegion ? 'region' : ''}`}
             style={{ left: `${px.left}px`, top: `${px.top}px`, width: `${px.width}px`, height: `${px.height}px` }}
           />
         );
-      }
+      });
       addObstacle(chunk, false);
       if (isRegion && isActive) queueTagPill(chunk, false, className);
     }
@@ -462,7 +472,7 @@ function dimMask(holes, w, h, { maskId = 'dim-mask', spotlight = false, force = 
         y={0}
         width={w}
         height={h}
-        fill={spotlight ? 'rgba(0, 0, 0, 0.78)' : 'rgba(2, 6, 23, 0.5)'}
+        fill={spotlight ? 'rgba(4, 7, 13, 0.78)' : 'rgba(4, 7, 13, 0.5)'}
         mask={`url(#${maskId})`}
       />
     </svg>

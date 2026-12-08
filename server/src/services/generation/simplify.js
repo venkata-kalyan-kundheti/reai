@@ -29,7 +29,7 @@ export async function simplifySegment({ generationId, segmentId, signal }) {
     throw new HttpError(409, 'SIMPLIFY_LIMIT', 'Already simplified a few times. Try asking a specific question about this part instead.');
   }
 
-  const key = `${generationId}:${segmentId}`;
+  const key = `${gen.documentId}:${segmentId}`;
   if (inflight.has(key)) throw new HttpError(409, 'ALREADY_RUNNING', 'This part is already being re-explained.');
   inflight.add(key);
 

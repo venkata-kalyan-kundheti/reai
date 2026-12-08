@@ -4,8 +4,6 @@
  * Heuristic, for demos only: short text labels and "Title Case Pairs" found on a page are treated as
  * diagram nodes and numbered left-to-right. The real provider looks at the rendered page image instead.
  */
-const PAIR = /[A-Z][a-z]+(?: [A-Z][a-z]+)+/g;
-
 function candidates(c) {
   if (c.type === 'heading' || c.type === 'caption') return [];
   // a single short label ("Ship Order")

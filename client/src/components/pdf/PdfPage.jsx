@@ -76,17 +76,22 @@ export function PdfPage({ pageNumber, scale, containerWidth = 600, onPageLoaded,
   };
 
   const handleMouseMove = (e) => {
-    if (isDrawingBox || !dimensions || e.target?.closest?.('.chunk-hit-box.region, .chunk-hit-svg')) return;
+    if (isDrawingBox || !dimensions) return;
+    if (e.target?.closest?.('.chunk-hit-box.region, .chunk-hit-svg')) {
+      // Reset cached text hover ID so moving back out of a region onto the same text chunk re-triggers hover
+      hoveredIdRef.current = null;
+      wrapperRef.current?.removeAttribute('title');
+      return;
+    }
     const pt = getNormCoords(e);
     const hit = pt ? findChunkAtPoint(textChunks, pt.x, pt.y) : null;
     const nextId = hit?.chunkId || null;
     if (nextId === hoveredIdRef.current) return;
     hoveredIdRef.current = nextId;
-    const { setHoveredChunkId, setHoveredSegmentId } = useViewStore.getState();
+    const { setHover, clearHover } = useViewStore.getState();
     if (!hit) {
       wrapperRef.current?.removeAttribute('title');
-      setHoveredChunkId(null);
-      setHoveredSegmentId(null);
+      clearHover();
       return;
     }
     const targetSegId = resolveSegmentForChunk(hit, pageChunks, sourceToSegmentIndex, segments);
@@ -95,18 +100,15 @@ export function PdfPage({ pageNumber, scale, containerWidth = 600, onPageLoaded,
         ? 'Click to see the explaining AI segment (or drag to select text)'
         : 'Click to ask AI about this paragraph (or drag to select text)';
     }
-    setHoveredChunkId(hit.chunkId);
-    setHoveredSegmentId(targetSegId);
+    setHover(hit.chunkId, targetSegId);
   };
 
   const handleMouseLeave = () => {
     if (hoveredIdRef.current !== null) {
       hoveredIdRef.current = null;
       wrapperRef.current?.removeAttribute('title');
-      const { setHoveredChunkId, setHoveredSegmentId } = useViewStore.getState();
-      setHoveredChunkId(null);
-      setHoveredSegmentId(null);
     }
+    useViewStore.getState().clearHover();
   };
 
   const handleMouseDown = (e) => {

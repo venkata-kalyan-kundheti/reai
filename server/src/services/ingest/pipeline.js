@@ -166,7 +166,6 @@ export async function runPipeline(documentId) {
     await Document.updateOne(
       { _id: doc._id },
       {
-        status: 'ready',
         pageCount: pages.length,
         pages: pageInfo,
         totalChars: pageInfo.reduce((s, p) => s + p.charCount, 0),
@@ -174,8 +173,11 @@ export async function runPipeline(documentId) {
       }
     );
 
-    // Diagram analysis continues in the background; the document is already usable.
-    setImmediate(() => runVisionPass(doc._id));
+    // Analyze embedded images and diagrams before marking the PDF ready so the initial
+    // explanation sees both text and image regions (just like image uploads).
+    await runVisionPass(doc._id);
+
+    await Document.updateOne({ _id: doc._id }, { status: 'ready' });
   } catch (err) {
     const known = err instanceof HttpError;
     logger.error({ err, documentId: String(documentId) }, 'ingestion failed');

@@ -3,6 +3,7 @@ import { useDocStore } from '../../store/useDocStore.js';
 import { useViewStore } from '../../store/useViewStore.js';
 import { getWalkthroughSteps } from '../../lib/segmentIndex.js';
 import { useWalkthrough } from '../../hooks/useWalkthrough.js';
+import { PlayIcon, PauseIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon } from '../common/Icons.jsx';
 
 /** "Play workflow": steps through the diagram one highlighted part at a time. */
 export function WalkthroughControls({ variant = 'bar' }) {
@@ -36,7 +37,7 @@ export function WalkthroughControls({ variant = 'bar' }) {
         }}
         title={`Play step-by-step diagram walkthrough (${steps.length} steps)`}
       >
-        <span aria-hidden="true">▶</span>
+        <PlayIcon size={11} />
         <span>Tour · {steps.length}</span>
       </button>
     );
@@ -50,17 +51,19 @@ export function WalkthroughControls({ variant = 'bar' }) {
         Step {walkthrough.index + 1} of {walkthrough.steps.length}
       </span>
       <div style={{ display: 'flex', gap: '5px' }}>
-        <button className="btn btn-sm" onClick={() => stepWalkthrough(-1)} disabled={walkthrough.index === 0} title="Previous step">
-          ◀
+        <button className="btn btn-sm" onClick={() => stepWalkthrough(-1)} disabled={walkthrough.index === 0} title="Previous step" aria-label="Previous step">
+          <ChevronLeftIcon size={13} />
         </button>
         <button className="btn btn-sm" onClick={walkthrough.playing ? pauseWalkthrough : resumeWalkthrough}>
-          {walkthrough.playing ? '⏸ Pause' : '▶ Play'}
+          {walkthrough.playing ? <PauseIcon size={12} /> : <PlayIcon size={12} />}
+          <span>{walkthrough.playing ? 'Pause' : 'Play'}</span>
         </button>
-        <button className="btn btn-sm" onClick={() => stepWalkthrough(1)} disabled={walkthrough.index >= walkthrough.steps.length - 1} title="Next step">
-          ▶
+        <button className="btn btn-sm" onClick={() => stepWalkthrough(1)} disabled={walkthrough.index >= walkthrough.steps.length - 1} title="Next step" aria-label="Next step">
+          <ChevronRightIcon size={13} />
         </button>
         <button className="btn btn-sm" onClick={stopWalkthrough}>
-          ✕ Stop
+          <CloseIcon size={12} />
+          <span>Stop</span>
         </button>
       </div>
     </div>

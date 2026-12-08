@@ -1,6 +1,16 @@
 import React from 'react';
 import { useViewStore } from '../../store/useViewStore.js';
 import { useDocStore } from '../../store/useDocStore.js';
+import {
+  EyeIcon,
+  EyeOffIcon,
+  FocusIcon,
+  SquareIcon,
+  TagIcon,
+  TagOffIcon,
+  BoxSelectIcon,
+  SwapIcon,
+} from '../common/Icons.jsx';
 
 export function Toolbar() {
   const {
@@ -47,8 +57,8 @@ export function Toolbar() {
         onClick={togglePointing}
         title="Toggle Citation Pointing"
       >
-        <span style={{ fontSize: '1rem', lineHeight: 1 }}>{pointingEnabled ? '👁️' : '👁️‍🗨️'}</span>
-        Pointing {pointingEnabled ? 'On' : 'Off'}
+        {pointingEnabled ? <EyeIcon size={13} /> : <EyeOffIcon size={13} />}
+        <span>Pointing {pointingEnabled ? 'On' : 'Off'}</span>
       </button>
 
       <button
@@ -56,8 +66,8 @@ export function Toolbar() {
         onClick={toggleHighlightMode}
         title="Switch highlight style: Spotlight (blue for 1s then darkens surroundings) or Blue Box Shade"
       >
-        <span>{highlightMode === 'spotlight' ? '🔦' : '🟦'}</span>
-        {highlightMode === 'spotlight' ? 'Spotlight' : 'Blue Box'}
+        {highlightMode === 'spotlight' ? <FocusIcon size={13} /> : <SquareIcon size={13} />}
+        <span>{highlightMode === 'spotlight' ? 'Spotlight' : 'Blue Box'}</span>
       </button>
 
       <button
@@ -66,8 +76,8 @@ export function Toolbar() {
         disabled={!pointingEnabled}
         title="Show or hide floating component name labels without turning off highlights"
       >
-        <span>{regionLabelsEnabled ? '🏷️' : '🚫'}</span>
-        Labels {regionLabelsEnabled ? 'On' : 'Off'}
+        {regionLabelsEnabled ? <TagIcon size={13} /> : <TagOffIcon size={13} />}
+        <span>Labels {regionLabelsEnabled ? 'On' : 'Off'}</span>
       </button>
 
       <button
@@ -75,12 +85,13 @@ export function Toolbar() {
         onClick={() => setIsDrawingBox(!isDrawingBox)}
         title={isDrawingBox ? 'Cancel box selection (or drag on the page)' : 'Draw a box on the PDF or image to ask a question'}
       >
-        <span>⬚</span>
-        {isDrawingBox ? 'Drawing Box…' : 'Select Box'}
+        <BoxSelectIcon size={13} />
+        <span>{isDrawingBox ? 'Drawing Box…' : 'Select Box'}</span>
       </button>
 
       <button className="btn btn-sm" onClick={swapSides} title="Swap Panes">
-        ⇄ Swap
+        <SwapIcon size={13} />
+        <span>Swap</span>
       </button>
     </div>
   );

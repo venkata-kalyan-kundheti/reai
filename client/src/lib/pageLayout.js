@@ -3,13 +3,17 @@ export function getVisiblePageRange(scrollTop, containerHeight, pageHeights = []
   let accumulated = 0;
   let start = 1;
   let end = 1;
+  let foundFirst = false;
   const bottom = scrollTop + containerHeight;
 
   for (let i = 0; i < pageHeights.length; i++) {
     const pageTop = accumulated;
     const pageBottom = accumulated + pageHeights[i];
     if (pageBottom >= scrollTop && pageTop <= bottom) {
-      if (start === 1 && pageTop <= scrollTop) start = i + 1;
+      if (!foundFirst) {
+        start = i + 1;
+        foundFirst = true;
+      }
       end = i + 1;
     }
     accumulated += pageHeights[i] + 20; // 20px gap

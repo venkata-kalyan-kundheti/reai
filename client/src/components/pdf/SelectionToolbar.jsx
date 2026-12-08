@@ -1,4 +1,5 @@
 import React from 'react';
+import { SearchIcon, SparklesIcon, CloseIcon } from '../common/Icons.jsx';
 
 export function SelectionToolbar({ position, text, hasMatchingSegment, onJumpToSegment, onAsk, onClear }) {
   if (!position) return null;
@@ -16,9 +17,10 @@ export function SelectionToolbar({ position, text, hasMatchingSegment, onJumpToS
         top: `${position.y}px`,
         transform: 'translate(-50%, -115%)',
         zIndex: 100,
-        backgroundColor: '#2f2f2f',
+        backgroundColor: 'rgba(42, 42, 42, 0.96)',
+        backdropFilter: 'blur(12px)',
         border: '1px solid rgba(255, 255, 255, 0.16)',
-        boxShadow: '0 8px 24px rgba(0, 0, 0, 0.55)',
+        boxShadow: '0 12px 32px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.08)',
         borderRadius: '9999px',
         padding: '5px 8px',
         display: 'flex',
@@ -34,7 +36,8 @@ export function SelectionToolbar({ position, text, hasMatchingSegment, onJumpToS
           style={{ borderRadius: '9999px' }}
           title="Scroll AI chat to the explanation for this selection"
         >
-          🔍 View in AI chat
+          <SearchIcon size={13} />
+          <span>View in AI chat</span>
         </button>
       )}
       <button
@@ -42,15 +45,16 @@ export function SelectionToolbar({ position, text, hasMatchingSegment, onJumpToS
         onClick={() => onAsk(text)}
         style={{ borderRadius: '9999px' }}
       >
-        ✨ Ask AI
+        <SparklesIcon size={13} />
+        <span>Ask AI</span>
       </button>
       <button
         className="btn btn-sm"
         onClick={onClear}
-        style={{ padding: '2px 7px', borderRadius: '9999px' }}
+        style={{ padding: '4px 7px', borderRadius: '9999px' }}
         aria-label="Close selection toolbar"
       >
-        ✕
+        <CloseIcon size={13} />
       </button>
     </div>
   );

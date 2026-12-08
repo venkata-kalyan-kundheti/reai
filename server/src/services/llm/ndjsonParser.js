@@ -1,6 +1,38 @@
 import { segmentSchema } from '../../schemas/segment.js';
 import { logger } from '../../utils/logger.js';
 
+function parseNdjsonLine(rawLine, validChunkIdsSet = null) {
+  let line = String(rawLine || '').trim();
+  // Strip markdown code fences and stray array brackets/commas
+  line = line.replace(/^```json\s*/i, '').replace(/^```\s*/, '').replace(/```$/, '').trim();
+  if (line.startsWith('[')) line = line.slice(1).trim();
+  line = line.replace(/,\s*$/, '').replace(/\]\s*$/, '').trim();
+
+  if (!line || line === '[' || line === ']') return null;
+
+  try {
+    const obj = JSON.parse(line);
+    // Normalize common type synonyms
+    if (obj.type === 'header' || obj.type === 'subheading') obj.type = 'heading';
+    if (obj.type === 'point' || obj.type === 'item') obj.type = 'bullet';
+
+    const validated = segmentSchema.safeParse(obj);
+    if (!validated.success) {
+      logger.warn({ err: validated.error, line }, 'Dropping invalid segment schema');
+      return null;
+    }
+
+    const seg = validated.data;
+    if (validChunkIdsSet) {
+      seg.sources = seg.sources.filter((s) => validChunkIdsSet.has(s));
+    }
+    return seg;
+  } catch {
+    // Skip malformed line
+    return null;
+  }
+}
+
 export async function* parseNdjsonStream(asyncIterable, validChunkIdsSet = null) {
   let buffer = '';
 
@@ -10,61 +42,11 @@ export async function* parseNdjsonStream(asyncIterable, validChunkIdsSet = null)
     buffer = lines.pop() || '';
 
     for (const rawLine of lines) {
-      let line = rawLine.trim();
-      // Strip markdown code fences
-      line = line.replace(/^```json\s*/i, '').replace(/^```\s*/, '').replace(/```$/, '').trim();
-      // Strip leading array bracket if model attempted to output a JSON array
-      if (line.startsWith('[')) line = line.slice(1).trim();
-      // Strip trailing comma or array closing bracket
-      line = line.replace(/,\s*$/, '').replace(/\]\s*$/, '').trim();
-
-      if (!line || line === '[' || line === ']') continue;
-
-      try {
-        const obj = JSON.parse(line);
-        // Normalize common type synonyms
-        if (obj.type === 'header' || obj.type === 'subheading') obj.type = 'heading';
-        if (obj.type === 'point' || obj.type === 'item') obj.type = 'bullet';
-
-        const validated = segmentSchema.safeParse(obj);
-        if (!validated.success) {
-          logger.warn({ err: validated.error, line }, 'Dropping invalid segment schema');
-          continue;
-        }
-
-        const seg = validated.data;
-        if (validChunkIdsSet) {
-          seg.sources = seg.sources.filter((s) => validChunkIdsSet.has(s));
-        }
-        yield seg;
-      } catch {
-        // Skip malformed line
-      }
+      const seg = parseNdjsonLine(rawLine, validChunkIdsSet);
+      if (seg) yield seg;
     }
   }
 
-  // Final flush for any remaining line in buffer
-  let finalLine = buffer.trim();
-  finalLine = finalLine.replace(/^```json\s*/i, '').replace(/^```\s*/, '').replace(/```$/, '').trim();
-  if (finalLine.startsWith('[')) finalLine = finalLine.slice(1).trim();
-  finalLine = finalLine.replace(/,\s*$/, '').replace(/\]\s*$/, '').trim();
-
-  if (finalLine && finalLine !== '[' && finalLine !== ']') {
-    try {
-      const obj = JSON.parse(finalLine);
-      if (obj.type === 'header' || obj.type === 'subheading') obj.type = 'heading';
-      if (obj.type === 'point' || obj.type === 'item') obj.type = 'bullet';
-
-      const validated = segmentSchema.safeParse(obj);
-      if (validated.success) {
-        const seg = validated.data;
-        if (validChunkIdsSet) {
-          seg.sources = seg.sources.filter((s) => validChunkIdsSet.has(s));
-        }
-        yield seg;
-      }
-    } catch {
-      // ignore trailing garbage
-    }
-  }
+  const finalSeg = parseNdjsonLine(buffer, validChunkIdsSet);
+  if (finalSeg) yield finalSeg;
 }

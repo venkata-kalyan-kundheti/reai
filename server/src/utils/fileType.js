@@ -59,7 +59,9 @@ function jpegSize(buf) {
       i += 2;
       continue;
     }
+    if (marker === 0xd9 || marker === 0xda) break; // EOI or SOS (scan data has no SOF after it)
     const len = buf.readUInt16BE(i + 2);
+    if (len < 2) return null;
     // SOF0-SOF15 except DHT(c4), JPG(c8), DAC(cc)
     if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
       return { height: buf.readUInt16BE(i + 5), width: buf.readUInt16BE(i + 7) };

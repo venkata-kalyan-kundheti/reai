@@ -5,30 +5,32 @@ import { findSegmentById } from '../lib/segmentIndex.js';
 import { useScrollSync } from './useScrollSync.js';
 
 export function useHotkeys() {
-  const {
-    activeSegmentId,
-    setActiveSegmentId,
-    pinnedSourceId,
-    setPinnedSourceId,
-    setSelectionBox,
-    setIsDrawingBox,
-    activeAiTab,
-    zoomIn,
-    zoomOut,
-  } = useViewStore();
-
-  const { segments, followups } = useDocStore();
   const { scrollToSegment } = useScrollSync();
 
   useEffect(() => {
-    const tabSegments =
-      activeAiTab === 'queries'
-        ? followups.flatMap((f) => f.answerSegments || [])
-        : segments;
-
     function handleKeyDown(e) {
-      // Don't trigger hotkeys if user is typing in an input or textarea
-      if (['INPUT', 'TEXTAREA'].includes(e.target.tagName)) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target;
+      if (target && (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable)) {
+        return;
+      }
+
+      const {
+        activeSegmentId,
+        setActiveSegmentId,
+        setPinnedSourceId,
+        setSelectionBox,
+        setIsDrawingBox,
+        activeAiTab,
+        zoomIn,
+        zoomOut,
+      } = useViewStore.getState();
+      const { segments, followups } = useDocStore.getState();
+
+      const tabSegments =
+        activeAiTab === 'queries'
+          ? followups.flatMap((f) => f.answerSegments || [])
+          : segments;
 
       if (e.key === 'Escape') {
         setActiveSegmentId(null);
@@ -42,7 +44,6 @@ export function useHotkeys() {
           }
         }
       } else if (e.key === 'j') {
-        // Next segment in active tab
         if (tabSegments.length === 0) return;
         const idx = tabSegments.findIndex((s) => s.segmentId === activeSegmentId);
         const nextIdx = idx === -1 ? 0 : Math.min(tabSegments.length - 1, idx + 1);
@@ -50,7 +51,6 @@ export function useHotkeys() {
         setActiveSegmentId(nextId);
         scrollToSegment(nextId, { switchTab: false });
       } else if (e.key === 'k') {
-        // Prev segment in active tab
         if (tabSegments.length === 0) return;
         const idx = tabSegments.findIndex((s) => s.segmentId === activeSegmentId);
         const prevIdx = idx <= 0 ? 0 : idx - 1;
@@ -66,19 +66,6 @@ export function useHotkeys() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [
-    activeSegmentId,
-    setActiveSegmentId,
-    pinnedSourceId,
-    setPinnedSourceId,
-    setSelectionBox,
-    setIsDrawingBox,
-    activeAiTab,
-    segments,
-    followups,
-    scrollToSegment,
-    zoomIn,
-    zoomOut,
-  ]);
+  }, [scrollToSegment]);
 }
 

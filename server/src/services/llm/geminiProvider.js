@@ -9,6 +9,14 @@ import { sleep } from '../../utils/sleep.js';
 export { PRIORITY };
 
 const BLOCKING_FINISH = new Set(['SAFETY', 'PROHIBITED_CONTENT', 'BLOCKLIST', 'SPII', 'IMAGE_SAFETY']);
+const SWITCHABLE_ERRORS = new Set([
+  'RATE_LIMITED',
+  'UPSTREAM_UNAVAILABLE',
+  'TIMEOUT',
+  'QUOTA_EXHAUSTED',
+  'MODEL_NOT_FOUND',
+  'AUTH_ERROR',
+]);
 const DEFAULT_MODEL = 'gemini-3.8-flash';
 
 const FLASH_FALLBACKS = [
@@ -160,8 +168,6 @@ function chooseCandidates(requested, keyPoolOpts) {
     apiKey: allPairs[0].apiKey,
     candidates: allPairs,
     candidateIndex: 0,
-    primary: models[0],
-    fallback: models[1] || models[0],
   };
 }
 
@@ -344,8 +350,7 @@ export async function* generateStream({
       }
 
       const hasNextCandidate = nextIdx < picked.candidates.length;
-      const isSwitchableError = ['RATE_LIMITED', 'UPSTREAM_UNAVAILABLE', 'TIMEOUT', 'QUOTA_EXHAUSTED', 'MODEL_NOT_FOUND', 'AUTH_ERROR'].includes(err.code);
-      const canSwitch = hasNextCandidate && isSwitchableError;
+      const canSwitch = hasNextCandidate && SWITCHABLE_ERRORS.has(err.code);
 
       const retryable = err.retryable || canSwitch;
       if (!retryable || attempt >= maxAttempts - 1) throw err;

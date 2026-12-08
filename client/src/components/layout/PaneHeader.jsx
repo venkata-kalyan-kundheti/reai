@@ -1,4 +1,5 @@
 import React from 'react';
+import { LayoutSplitIcon, CloseIcon } from '../common/Icons.jsx';
 
 export function PaneHeader({ title, icon, onCollapse, onRestoreSplit, isSplitCollapsed = false, extra }) {
   return (
@@ -17,7 +18,7 @@ export function PaneHeader({ title, icon, onCollapse, onRestoreSplit, isSplitCol
             title="Restore split-screen with both panes"
             aria-label="Restore split screen"
           >
-            <span aria-hidden="true">◫</span>
+            <LayoutSplitIcon size={14} />
             <span>Split Screen</span>
           </button>
         ) : (
@@ -29,7 +30,7 @@ export function PaneHeader({ title, icon, onCollapse, onRestoreSplit, isSplitCol
               title="Hide this pane"
               aria-label="Hide this pane"
             >
-              ✕
+              <CloseIcon size={14} />
             </button>
           )
         )}

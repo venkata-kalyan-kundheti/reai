@@ -23,6 +23,7 @@ export async function request(path, options = {}) {
       err.code = errorJson?.error?.code || 'UNKNOWN_ERROR';
       err.status = response.status;
       err.details = errorJson?.error?.details;
+      err.retryAfterSec = errorJson?.error?.retryAfterSec;
       throw err;
     }
     const text = await response.text();

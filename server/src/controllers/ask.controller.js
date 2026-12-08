@@ -26,55 +26,68 @@ function interactiveSignal(res) {
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort('deadline'), INTERACTIVE_DEADLINE_MS);
   timer.unref?.();
-  res.on('close', () => {
+  const onClose = () => {
     clearTimeout(timer);
     if (!res.writableEnded) ac.abort('client-closed');
-  });
-  return ac;
+  };
+  res.on('close', onClose);
+  return {
+    signal: ac.signal,
+    cleanup: () => {
+      clearTimeout(timer);
+      res.off('close', onClose);
+    },
+  };
 }
 
-function mapError(err, ac) {
-  if (ac.signal.reason === 'deadline') {
+function mapError(err, signal) {
+  if (signal.reason === 'deadline') {
     return new HttpError(504, 'TIMEOUT', 'The AI service took too long. Please try again.');
   }
   return toHttpError(err);
 }
 
-export async function handleAsk(req, res) {
+async function runInteractiveFollowup(req, res, schema, buildArgs, runnerFn) {
   const gen = await loadOwnedGeneration(req);
-  const body = askFollowupSchema.parse(req.body);
+  const body = schema.parse(req.body);
   consumeGuestQuota(req.guestId, 'ask', env.ASKS_PER_10_MIN);
 
-  const ac = interactiveSignal(res);
+  const { signal, cleanup } = interactiveSignal(res);
   try {
-    const followup = await askQuestion({
+    const followup = await runnerFn({
       generationId: gen._id,
+      ...buildArgs(body),
+      signal,
+    });
+    res.json({ followup });
+  } catch (err) {
+    throw mapError(err, signal);
+  } finally {
+    cleanup();
+  }
+}
+
+export async function handleAsk(req, res) {
+  return runInteractiveFollowup(
+    req,
+    res,
+    askFollowupSchema,
+    (body) => ({
       question: body.question,
       selectionText: body.selectionText,
       selectionRect: body.selectionRect,
       anchorSegmentId: body.anchorSegmentId,
-      signal: ac.signal,
-    });
-    res.json({ followup });
-  } catch (err) {
-    throw mapError(err, ac);
-  }
+    }),
+    askQuestion
+  );
 }
 
 export async function handleSimplify(req, res) {
-  const gen = await loadOwnedGeneration(req);
-  const body = simplifyFollowupSchema.parse(req.body);
-  consumeGuestQuota(req.guestId, 'ask', env.ASKS_PER_10_MIN);
-
-  const ac = interactiveSignal(res);
-  try {
-    const followup = await simplifySegment({
-      generationId: gen._id,
-      segmentId: body.segmentId,
-      signal: ac.signal,
-    });
-    res.json({ followup });
-  } catch (err) {
-    throw mapError(err, ac);
-  }
+  return runInteractiveFollowup(
+    req,
+    res,
+    simplifyFollowupSchema,
+    (body) => ({ segmentId: body.segmentId }),
+    simplifySegment
+  );
 }

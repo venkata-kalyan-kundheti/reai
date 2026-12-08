@@ -11,6 +11,7 @@ import { env } from '../config/env.js';
 const DEFAULT_QUESTION = 'Explain this document';
 
 function sse(res, type, data) {
+  if (res.writableEnded) return;
   res.write(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`);
 }
 
@@ -107,20 +108,31 @@ export async function createGeneration(req, res) {
 
   consumeGuestQuota(req.guestId, 'generation', env.GENERATIONS_PER_10_MIN);
 
-  const gen = await Generation.create({
-    documentId: doc._id,
-    ownerGuestId: req.guestId,
-    level,
-    goal,
-    question: cleanQuestion,
-    cacheKey,
-    status: 'pending',
-    provider: env.LLM_PROVIDER,
-    model: env.LLM_MODEL,
-    segments: [],
-    followups: [],
-    startedAt: new Date(),
-  });
+  let gen;
+  try {
+    gen = await Generation.create({
+      documentId: doc._id,
+      ownerGuestId: req.guestId,
+      level,
+      goal,
+      question: cleanQuestion,
+      cacheKey,
+      status: 'pending',
+      provider: env.LLM_PROVIDER,
+      model: env.LLM_MODEL,
+      segments: [],
+      followups: [],
+      startedAt: new Date(),
+    });
+  } catch (err) {
+    // Concurrent createGeneration calls for the same (documentId, cacheKey) race on the unique index:
+    // return the winning record cleanly instead of failing with a 500.
+    if (err?.code !== 11000) throw err;
+    const raced = await Generation.findOne({ documentId: doc._id, cacheKey });
+    if (!raced) throw err;
+    const status = raced.status === 'done' && raced.segments?.length > 0 ? 200 : 202;
+    return res.status(status).json({ generation: raced, documentFollowups, cached: status === 200 });
+  }
 
   runner.cancelOthers(doc._id, req.guestId, gen._id);
   startGeneration(gen);
@@ -188,14 +200,20 @@ export async function streamGeneration(req, res) {
   }
 
   const keepAlive = setInterval(() => {
+    if (res.writableEnded) {
+      clearInterval(keepAlive);
+      return;
+    }
     try {
       res.write(': keepalive\n\n');
     } catch {
       clearInterval(keepAlive);
     }
   }, 15000);
+  keepAlive.unref?.();
 
   const unsubscribe = runner.subscribe(generation._id, (ev) => {
+    if (res.writableEnded) return;
     sse(res, ev.type, ev.data);
     if (ev.type === 'done' || ev.type === 'error') {
       clearInterval(keepAlive);

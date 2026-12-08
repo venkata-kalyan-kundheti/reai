@@ -14,6 +14,7 @@ import { ImageViewer } from '../components/pdf/ImageViewer.jsx';
 import { AiPanel } from '../components/ai/AiPanel.jsx';
 import { ErrorBanner } from '../components/common/ErrorBanner.jsx';
 import { Spinner } from '../components/common/Spinner.jsx';
+import { FileTextIcon, ImageIcon, LayoutSplitIcon, SparklesIcon } from '../components/common/Icons.jsx';
 
 export function DocumentPage() {
   const { id } = useParams();
@@ -36,11 +37,14 @@ export function DocumentPage() {
     setCollapsedPane,
     setSelectionBox,
     setActiveAiTab,
+    resetDocumentView,
   } = useViewStore();
 
   // level/goal are read through a ref so changing them never re-runs the document-loading effect
   const levelGoalRef = useRef({ level, goal });
   levelGoalRef.current = { level, goal };
+  const activeDocIdRef = useRef(id);
+  activeDocIdRef.current = id;
 
   const [isLoadingDoc, setIsLoadingDoc] = useState(true);
   const [isRegenerating, setIsRegenerating] = useState(false); // createGeneration request in flight
@@ -64,11 +68,13 @@ export function DocumentPage() {
           level: customLevel ?? lg.level,
           goal: customGoal ?? lg.goal,
         });
+        if (activeDocIdRef.current !== docId) return;
         setGeneration(res.generation, res.documentFollowups);
       } catch (err) {
+        if (activeDocIdRef.current !== docId) return;
         setError(err.message || 'Failed to start AI generation');
       } finally {
-        setIsRegenerating(false);
+        if (activeDocIdRef.current === docId) setIsRegenerating(false);
       }
     },
     [setGeneration]
@@ -80,8 +86,7 @@ export function DocumentPage() {
       setIsLoadingDoc(true);
       setError(null);
       setPendingQuery(null);
-      setCollapsedPane(null);
-      setActiveAiTab('response');
+      resetDocumentView();
       try {
         const [docRes, chunksRes] = await Promise.all([
           fetchDocument(id),
@@ -104,11 +109,10 @@ export function DocumentPage() {
     load();
     return () => {
       isMounted = false;
-      setCollapsedPane(null);
-      setActiveAiTab('response');
+      resetDocumentView();
       reset();
     };
-  }, [id, setDocument, setChunks, initGeneration, reset, setCollapsedPane, setActiveAiTab]);
+  }, [id, setDocument, setChunks, initGeneration, reset, resetDocumentView]);
 
   const handleRegenerate = ({ level: newLevel, goal: newGoal }) => {
     setActiveAiTab('response');
@@ -162,75 +166,79 @@ export function DocumentPage() {
       </div>
     ) : null;
 
-  const handleAsk = async (question, context) => {
+  const runFollowupQuery = async ({ pending, targetTab, apiCall, fallbackError, onSuccess }) => {
     if (!generation?._id || isAsking) return;
+    const reqDocId = id;
+    const genMeta = {
+      generationId: generation._id,
+      level: generation.level,
+      goal: generation.goal,
+    };
     setIsAsking(true);
     setError(null);
-    setPendingQuery({
-      kind: 'ask',
-      question,
-      selectionText: context?.selectionText || null,
-      selectionRect: context?.selectionRect || null,
-    });
-    setActiveAiTab('queries');
+    setPendingQuery(pending);
+    setActiveAiTab(targetTab);
     try {
-      const res = await askFollowup({
-        generationId: generation._id,
-        question,
-        selectionText: context?.selectionText,
-        selectionRect: context?.selectionRect,
-        anchorSegmentId: context?.anchorSegmentId,
-      });
-      addFollowup({
-        ...res.followup,
-        generationId: generation._id,
-        level: generation.level,
-        goal: generation.goal,
-      });
-      setAskContext(null);
-      setSelectionBox(null);
+      const res = await apiCall(generation._id);
+      if (activeDocIdRef.current !== reqDocId) return;
+      addFollowup({ ...res.followup, ...genMeta });
+      onSuccess?.();
     } catch (err) {
-      setError(err.message || 'Failed to submit question');
-      if (useDocStore.getState().followups.length === 0) {
+      if (activeDocIdRef.current !== reqDocId) return;
+      setError(err.message || fallbackError);
+      const hasTabItems = useDocStore
+        .getState()
+        .followups.some((f) => (targetTab === 'simplify' ? f.kind === 'simplify' : f.kind !== 'simplify'));
+      if (!hasTabItems) {
         setActiveAiTab('response');
       }
     } finally {
-      setPendingQuery(null);
-      setIsAsking(false);
+      if (activeDocIdRef.current === reqDocId) {
+        setPendingQuery(null);
+        setIsAsking(false);
+      }
     }
   };
 
-  const handleSimplify = async (segment) => {
-    if (!generation?._id || isAsking) return;
-    setIsAsking(true);
-    setError(null);
-    setPendingQuery({
-      kind: 'simplify',
-      question: `Simpler: "${segment.text.slice(0, 80)}${segment.text.length > 80 ? '…' : ''}"`,
-      anchorSegmentId: segment.segmentId,
+  const handleAsk = (question, context) =>
+    runFollowupQuery({
+      pending: {
+        kind: 'ask',
+        question,
+        selectionText: context?.selectionText || null,
+        selectionRect: context?.selectionRect || null,
+      },
+      targetTab: 'queries',
+      apiCall: (generationId) =>
+        askFollowup({
+          generationId,
+          question,
+          selectionText: context?.selectionText,
+          selectionRect: context?.selectionRect,
+          anchorSegmentId: context?.anchorSegmentId,
+        }),
+      fallbackError: 'Failed to submit question',
+      onSuccess: () => {
+        setAskContext(null);
+        setSelectionBox(null);
+      },
     });
-    setActiveAiTab('queries');
-    try {
-      const res = await simplifySegment({
-        generationId: generation._id,
-        segmentId: segment.segmentId,
-      });
-      addFollowup({
-        ...res.followup,
-        generationId: generation._id,
-        level: generation.level,
-        goal: generation.goal,
-      });
-    } catch (err) {
-      setError(err.message || 'Failed to simplify concept');
-      if (useDocStore.getState().followups.length === 0) {
-        setActiveAiTab('response');
-      }
-    } finally {
-      setPendingQuery(null);
-      setIsAsking(false);
-    }
-  };
+
+  const handleSimplify = (segment) =>
+    runFollowupQuery({
+      pending: {
+        kind: 'simplify',
+        question: `Simpler: "${segment.text.slice(0, 80)}${segment.text.length > 80 ? '…' : ''}"`,
+        anchorSegmentId: segment.segmentId,
+      },
+      targetTab: 'simplify',
+      apiCall: (generationId) =>
+        simplifySegment({
+          generationId,
+          segmentId: segment.segmentId,
+        }),
+      fallbackError: 'Failed to simplify concept',
+    });
 
   const handleAskContext = useCallback(
     (ctx) => {
@@ -253,6 +261,17 @@ export function DocumentPage() {
     );
   }
 
+  if (!doc && error) {
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', gap: '16px', padding: '24px' }}>
+        <ErrorBanner message={error} />
+        <button type="button" className="btn btn-primary" onClick={() => navigate('/')}>
+          Back to Upload
+        </button>
+      </div>
+    );
+  }
+
   const pdfPaneSide = leftPane === 'pdf' ? 'left' : 'right';
   const aiPaneSide = leftPane === 'pdf' ? 'right' : 'left';
   const layoutMode =
@@ -261,7 +280,7 @@ export function DocumentPage() {
   const pdfHeader = (
     <PaneHeader
       title={doc?.originalName || 'Document'}
-      icon={<span>{doc?.kind === 'image' ? '🖼️' : '📄'}</span>}
+      icon={doc?.kind === 'image' ? <ImageIcon size={14} /> : <FileTextIcon size={14} />}
       onCollapse={() => setCollapsedPane(pdfPaneSide)}
       onRestoreSplit={() => setCollapsedPane(null)}
       isSplitCollapsed={collapsedPane !== null}
@@ -321,7 +340,7 @@ export function DocumentPage() {
             title={`Show only ${doc?.kind === 'image' ? 'image' : 'document'}`}
             aria-pressed={layoutMode === 'pdf'}
           >
-            <span aria-hidden="true">{doc?.kind === 'image' ? '🖼️' : '📄'}</span>
+            {doc?.kind === 'image' ? <ImageIcon size={14} /> : <FileTextIcon size={14} />}
             <span>{doc?.kind === 'image' ? 'Image' : 'Document'}</span>
           </button>
           <button
@@ -331,7 +350,7 @@ export function DocumentPage() {
             title="Show both panes side by side"
             aria-pressed={layoutMode === 'split'}
           >
-            <span aria-hidden="true">◫</span>
+            <LayoutSplitIcon size={14} />
             <span>Split Screen</span>
           </button>
           <button
@@ -341,7 +360,7 @@ export function DocumentPage() {
             title="Show only AI explanation"
             aria-pressed={layoutMode === 'ai'}
           >
-            <span aria-hidden="true">✨</span>
+            <SparklesIcon size={14} />
             <span>AI Chat</span>
           </button>
         </div>

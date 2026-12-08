@@ -21,14 +21,23 @@ export function getStorageRoot() {
   return serverStorage;
 }
 
+function resolveWithin(baseDir, storageKey) {
+  const resolved = path.resolve(baseDir, storageKey);
+  const rel = path.relative(baseDir, resolved);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new Error('Invalid storage key');
+  }
+  return resolved;
+}
+
 export function resolveStoragePath(storageKey) {
   const root = getStorageRoot();
-  let resolved = path.resolve(root, storageKey);
+  let resolved = resolveWithin(root, storageKey);
 
   // If not found in primary root, check serverStorage or cwdStorage
   if (!fsSync.existsSync(resolved)) {
     const altRoot = path.resolve(serverDir, 'storage');
-    const altResolved = path.resolve(altRoot, storageKey);
+    const altResolved = resolveWithin(altRoot, storageKey);
     if (fsSync.existsSync(altResolved)) {
       resolved = altResolved;
     }

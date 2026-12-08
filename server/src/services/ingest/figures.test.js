@@ -1,4 +1,6 @@
 import { describe, it, expect } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { openForRender, findFigurePages, renderPageJpeg, renderPageClipJpeg, loadCanvas } from './figures.js';
 import { extractText } from './extractText.js';
@@ -37,6 +39,69 @@ describe('figure detection + rendering', () => {
     expect(clip.buffer.subarray(0, 2).toString('hex')).toBe('ffd8');
     expect(clip.width).toBeGreaterThan(400);
     await pdf.destroy();
+  });
+
+  it('detects and renders a PDF page containing an embedded raster Image XObject via NapiCanvasFactory', async () => {
+    const W = 200;
+    const H = 120;
+    const rgb = Buffer.alloc(W * H * 3, 255);
+    for (let y = 20; y < 100; y++) {
+      for (let x = 20; x < 90; x++) {
+        const i = (y * W + x) * 3;
+        rgb[i] = 40; rgb[i + 1] = 120; rgb[i + 2] = 220;
+      }
+      for (let x = 110; x < 180; x++) {
+        const i = (y * W + x) * 3;
+        rgb[i] = 40; rgb[i + 1] = 180; rgb[i + 2] = 90;
+      }
+    }
+    const streamCmd = 'q\n300 0 0 180 100 400 cm\n/Im0 Do\nQ\n';
+    const objs = [
+      '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+      '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
+      '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>\nendobj\n',
+      Buffer.concat([
+        Buffer.from(`4 0 obj\n<< /Type /XObject /Subtype /Image /Width ${W} /Height ${H} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length ${rgb.length} >>\nstream\n`),
+        rgb,
+        Buffer.from('\nendstream\nendobj\n'),
+      ]),
+      `5 0 obj\n<< /Length ${streamCmd.length} >>\nstream\n${streamCmd}endstream\nendobj\n`,
+    ];
+    const parts = [Buffer.from('%PDF-1.4\n')];
+    const offs = [0];
+    let pos = parts[0].length;
+    for (const o of objs) {
+      offs.push(pos);
+      const b = Buffer.isBuffer(o) ? o : Buffer.from(o);
+      parts.push(b);
+      pos += b.length;
+    }
+    const xrefPos = pos;
+    let xref = `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`;
+    for (let i = 1; i < offs.length; i++) xref += `${String(offs[i]).padStart(10, '0')} 00000 n \n`;
+    xref += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`;
+    parts.push(Buffer.from(xref));
+
+    const tmpPdf = path.join(os.tmpdir(), `reai-embedded-img-${Date.now()}.pdf`);
+    fs.writeFileSync(tmpPdf, Buffer.concat(parts));
+    try {
+      const pdf = await openForRender(tmpPdf);
+      try {
+        const figs = await findFigurePages(pdf, 10);
+        expect(figs).toHaveLength(1);
+        expect(figs[0]).toMatchObject({ page: 1, images: 1 });
+        const img = await renderPageJpeg(pdf, 1);
+        expect(img.buffer.subarray(0, 2).toString('hex')).toBe('ffd8');
+        expect(img.width).toBeGreaterThan(500);
+        const clip = await renderPageClipJpeg(pdf, 1, { x: 0.1, y: 0.2, w: 0.6, h: 0.4 });
+        expect(clip.buffer.subarray(0, 2).toString('hex')).toBe('ffd8');
+        expect(clip.width).toBeGreaterThan(500);
+      } finally {
+        await pdf.destroy();
+      }
+    } finally {
+      fs.unlinkSync(tmpPdf);
+    }
   });
 });
 

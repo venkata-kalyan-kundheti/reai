@@ -20,7 +20,7 @@ describe('layoutTagPills', () => {
       requests: [
         { chunkId: 'r_1_3', label: 'GitHub MCP Server', icon: '#3', anchorRect: githubBox, isEdge: false, priority: 2 },
         { chunkId: 'r_1_4', label: 'JSON Request / Response', icon: '#4', anchorRect: jsonBox, isEdge: false, priority: 2 },
-        { chunkId: 'r_1_8', label: 'MCP', icon: '📍', anchorRect: mcpArrowAnchor, isEdge: true, priority: 1.5 },
+        { chunkId: 'r_1_8', label: 'MCP', icon: '•', anchorRect: mcpArrowAnchor, isEdge: true, priority: 1.5 },
       ],
     });
 

@@ -95,7 +95,7 @@ export async function askQuestion({ generationId, question, selectionText, selec
     selected,
     anchor: selected.length ? [] : anchorChunks,
     query: `${question} ${selectionText || ''}`,
-    neighbourRadius: selectionRect ? 1 : selected.length ? 2 : 1,
+    neighbourRadius: 1,
     keywordLimit: selectionRect ? 3 : 6,
   });
 

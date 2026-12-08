@@ -66,9 +66,23 @@ describe('AiPanel sticky controls and separated Response vs Queries tabs', () =>
     expect(scrollArea.querySelector('.chat-controls-bar')).toBeNull();
     expect(topbar.textContent).toContain('Tour · 2');
 
-    // Before any query, no tab bar is shown and main response is visible
-    expect(screen.queryByRole('tab', { name: /Queries/i })).toBeNull();
+    // All three tabs (AI Response, Queries, I didn't get this) are available from the topbar and main response is visible
+    expect(screen.getByRole('tab', { name: /AI Response/i })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: /Queries/i })).toBeTruthy();
+    const simplifyTab = screen.getByRole('tab', { name: /I didn't get this/i });
+    expect(simplifyTab).toBeTruthy();
     expect(screen.getByText('Generated PDF summary')).toBeTruthy();
+
+    // Clicking the "I didn't get this" tab opens its tabpanel directly
+    fireEvent.click(simplifyTab);
+    expect(useViewStore.getState().activeAiTab).toBe('simplify');
+    expect(container.querySelector('#ai-tabpanel-simplify').hidden).toBe(false);
+    expect(container.querySelector('#ai-tabpanel-response').hidden).toBe(true);
+    expect(screen.getByText('No simpler explanations yet')).toBeTruthy();
+
+    // Switch back to AI Response
+    fireEvent.click(screen.getByRole('tab', { name: /AI Response/i }));
+    expect(useViewStore.getState().activeAiTab).toBe('response');
 
     // Open Level & Goal popover from anywhere and switch options
     fireEvent.click(lgTrigger);
@@ -81,7 +95,7 @@ describe('AiPanel sticky controls and separated Response vs Queries tabs', () =>
     expect(screen.queryByRole('dialog', { name: 'Explanation Level and Goal' })).toBeNull();
   });
 
-  it('creates togglable AI Response and Queries tabs without mixing document response and user queries (works for image & PDF)', () => {
+  it('separates AI Response, Queries, and I didn\'t get this tabs without mixing them (works for image & PDF)', () => {
     useDocStore.getState().setDocument({ _id: 'img1', kind: 'image', originalName: 'diagram.png' });
     useDocStore.getState().setGeneration({
       _id: 'g_img',
@@ -99,6 +113,15 @@ describe('AiPanel sticky controls and separated Response vs Queries tabs', () =>
             { segmentId: 'fs_f_q1_0', order: 0, type: 'paragraph', depth: 1, text: 'The ALU connects via bus B.', sources: [] },
           ],
         },
+        {
+          followupId: 'f_s1',
+          kind: 'simplify',
+          anchorSegmentId: 's_0',
+          question: 'Simpler: "Main diagram explanation"',
+          answerSegments: [
+            { segmentId: 'fs_f_s1_0', order: 0, type: 'paragraph', depth: 1, text: 'Simple analogy for the diagram.', sources: [] },
+          ],
+        },
       ],
     });
     useViewStore.getState().setActiveAiTab('queries');
@@ -114,30 +137,44 @@ describe('AiPanel sticky controls and separated Response vs Queries tabs', () =>
 
     const responseTab = screen.getByRole('tab', { name: /AI Response/i });
     const queriesTab = screen.getByRole('tab', { name: /Queries/i });
+    const simplifyTab = screen.getByRole('tab', { name: /I didn't get this/i });
     expect(responseTab.getAttribute('aria-selected')).toBe('false');
     expect(queriesTab.getAttribute('aria-selected')).toBe('true');
+    expect(simplifyTab.getAttribute('aria-selected')).toBe('false');
 
     // Image-specific composer placeholder
     expect(screen.getByPlaceholderText('Ask a question about this image…')).toBeTruthy();
 
-    // Queries panel is visible while AI Response panel is hidden (no mixing!)
+    // Queries panel shows only ask followups while AI Response and I didn't get this are hidden (no mixing!)
     const responsePanel = container.querySelector('#ai-tabpanel-response');
     const queriesPanel = container.querySelector('#ai-tabpanel-queries');
+    const simplifyPanel = container.querySelector('#ai-tabpanel-simplify');
     expect(responsePanel.hidden).toBe(true);
     expect(queriesPanel.hidden).toBe(false);
+    expect(simplifyPanel.hidden).toBe(true);
     expect(queriesPanel.textContent).toContain('How does the ALU connect?');
     expect(queriesPanel.textContent).toContain('The ALU connects via bus B.');
     expect(queriesPanel.textContent).not.toContain('Main diagram explanation');
+    expect(queriesPanel.textContent).not.toContain('Simple analogy for the diagram.');
     expect(responsePanel.textContent).not.toContain('How does the ALU connect?');
+
+    // Switch to "I didn't get this" tab and verify only simplify followups show there
+    fireEvent.click(simplifyTab);
+    expect(useViewStore.getState().activeAiTab).toBe('simplify');
+    expect(simplifyPanel.hidden).toBe(false);
+    expect(queriesPanel.hidden).toBe(true);
+    expect(simplifyPanel.textContent).toContain('Simple analogy for the diagram.');
+    expect(simplifyPanel.textContent).not.toContain('How does the ALU connect?');
 
     // Toggle back to AI Response tab
     fireEvent.click(responseTab);
     expect(useViewStore.getState().activeAiTab).toBe('response');
     expect(responsePanel.hidden).toBe(false);
     expect(queriesPanel.hidden).toBe(true);
+    expect(simplifyPanel.hidden).toBe(true);
   });
 
-  it('shows pending query state and lets simplified explanations jump back to the original segment in AI Response', () => {
+  it('shows pending query state in Queries and pending simplify state in I didn\'t get this with jump back to AI Response', () => {
     useDocStore.getState().setDocument({ _id: 'pdf1', kind: 'pdf', originalName: 'guide.pdf' });
     useDocStore.getState().setGeneration({
       _id: 'g_pdf',
@@ -162,7 +199,7 @@ describe('AiPanel sticky controls and separated Response vs Queries tabs', () =>
     });
     useViewStore.getState().setActiveAiTab('queries');
 
-    render(
+    const { rerender } = render(
       <AiPanel
         onRegenerate={vi.fn()}
         onAsk={vi.fn()}
@@ -176,7 +213,22 @@ describe('AiPanel sticky controls and separated Response vs Queries tabs', () =>
     expect(screen.getByPlaceholderText('Ask a question about this document…')).toBeTruthy();
     expect(screen.getByText('What happens on branch mispredict?')).toBeTruthy();
     expect(screen.getByText(/Searching this document & writing answer/i)).toBeTruthy();
-    expect(screen.getByText('💡 Simplified explanation')).toBeTruthy();
+
+    // Switch to "I didn't get this" tab with a pending simplify item
+    useViewStore.getState().setActiveAiTab('simplify');
+    rerender(
+      <AiPanel
+        onRegenerate={vi.fn()}
+        onAsk={vi.fn()}
+        onSimplify={vi.fn()}
+        onResume={vi.fn()}
+        pendingQuery={{ kind: 'simplify', question: 'Simpler: "Pipeline hazard details."' }}
+        isAsking={true}
+      />
+    );
+
+    expect(screen.getAllByText('Simplified explanation')).toHaveLength(2);
+    expect(screen.getByText(/Writing a simpler explanation/i)).toBeTruthy();
 
     // Clicking the jump link sets activeSegmentId and switches tab back to AI Response
     fireEvent.click(screen.getByRole('button', { name: /View original point in AI Response/i }));

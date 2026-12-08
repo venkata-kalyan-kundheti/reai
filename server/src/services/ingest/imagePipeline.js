@@ -161,22 +161,9 @@ export async function analyzeWholeImage({
 
   try {
     const plan = planComplexCrops(first, cropWidth, cropHeight);
-    if (plan.mode === 'crops' && plan.tiles.length > 0) {
-      const cropped = await readTiles({
-        provider,
-        buffer: cropBuffer,
-        mimeType,
-        tiles: plan.tiles,
-        maxDepth: 1,
-        sourceWidth: cropWidth,
-        sourceHeight: cropHeight,
-      });
-      const merged = mergeStageWithCrops(first, [cropped]);
-      const found = (r) => r.regions.length + r.textBlocks.length;
-      return found(merged) >= found(first) ? merged : first;
-    }
+    if (!plan.tiles.length) return first;
 
-    const tiled = await readTiles({
+    const pass2 = await readTiles({
       provider,
       buffer: cropBuffer,
       mimeType,
@@ -186,7 +173,13 @@ export async function analyzeWholeImage({
       sourceHeight: cropHeight,
     });
     const found = (r) => r.regions.length + r.textBlocks.length;
-    return found(tiled) >= found(first) * 0.7 ? mergeGlobalContainers(first, tiled) : first;
+
+    if (plan.mode === 'crops') {
+      const merged = mergeStageWithCrops(first, [pass2]);
+      return found(merged) >= found(first) ? merged : first;
+    }
+
+    return found(pass2) >= found(first) * 0.7 ? mergeGlobalContainers(first, pass2) : first;
   } catch {
     return first; // rate limit etc. while retrying: the first pass is still good
   }

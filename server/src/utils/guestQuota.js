@@ -8,9 +8,19 @@ import { HttpError } from './httpError.js';
 const hits = new Map(); // `${bucket}:${guestId}` -> number[]
 const WINDOW_MS = 10 * 60 * 1000;
 
+function pruneExpired(cutoff) {
+  for (const [key, timestamps] of hits) {
+    const active = timestamps.filter((t) => t > cutoff);
+    if (active.length) hits.set(key, active);
+    else hits.delete(key);
+  }
+}
+
 export function consumeGuestQuota(guestId, bucket, limit, now = Date.now()) {
   const key = `${bucket}:${guestId}`;
   const cutoff = now - WINDOW_MS;
+  if (hits.size > 500) pruneExpired(cutoff);
+
   const list = (hits.get(key) || []).filter((t) => t > cutoff);
   if (list.length >= limit) {
     const retryAfterSec = Math.max(1, Math.ceil((list[0] + WINDOW_MS - now) / 1000));

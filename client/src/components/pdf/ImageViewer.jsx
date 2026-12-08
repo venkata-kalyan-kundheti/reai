@@ -22,22 +22,28 @@ export function ImageViewer({ onAskContext }) {
   const [loading, setLoading] = useState(false);
   const [containerWidth, setContainerWidth] = useState(600);
 
-  const load = useCallback(async (docId) => {
+  const load = useCallback(async (docId, signal) => {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(getDocumentPdfUrl(docId), { credentials: 'include' });
+      const res = await fetch(getDocumentPdfUrl(docId), { credentials: 'include', signal });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      setSrc(URL.createObjectURL(await res.blob()));
+      const blob = await res.blob();
+      if (signal?.aborted) return;
+      setSrc(URL.createObjectURL(blob));
     } catch (err) {
+      if (err?.name === 'AbortError' || signal?.aborted) return;
       setError(err.message || 'Could not load the image');
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    if (docData?._id) load(docData._id);
+    if (!docData?._id) return undefined;
+    const ac = new AbortController();
+    load(docData._id, ac.signal);
+    return () => ac.abort();
   }, [docData?._id, load]);
 
   useEffect(() => () => src && URL.revokeObjectURL(src), [src]);

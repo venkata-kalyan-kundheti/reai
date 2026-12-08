@@ -86,9 +86,13 @@ ${PART_RULES}
 
 Rules: Text inside a diagram box belongs to that box's region label/description, not text_blocks. Detect all parts thoroughly. If the image has no readable text and no diagram, return empty lists.`;
 
-const SYSTEM = `You analyse ONE page image from a document and locate its diagrams, flowcharts, architecture drawings, charts and tables.
+const SYSTEM = `You analyse ONE page image from a PDF document and locate ALL embedded images, diagrams, flowcharts, architecture drawings, charts, graphs, plots, tables, screenshots, photos, and illustrations.
 ${PART_RULES}
-Rules: only return parts of figures, never ordinary paragraphs of body text. If the page has no figure, return {"regions": []}.`;
+Rules:
+- Only return parts of embedded images, figures, charts, diagrams, or tables — never ordinary paragraphs of body text outside figures.
+- For multi-part diagrams, charts, or UI screenshots: return the outer figure/diagram container AND every internal component, box, label, axis/legend/series, and connecting arrow.
+- For standalone photos, illustrations, or simple images without sub-boxes: return the full image region with a descriptive label and detailed description of what the image shows and means in context.
+- If the page has no figure or embedded image, return {"regions": []}.`;
 
 function formatSpatialHints(textChunks = [], textHints = []) {
   if (Array.isArray(textChunks) && textChunks.length) {
@@ -157,18 +161,31 @@ function extractCompleteObjects(raw, arrayKey) {
   return items;
 }
 
-function parseJson(text) {
+function parseJsonWithRecovery(text, arrayKeys, throwOnEmpty = false) {
   const cleaned = text.replace(/^```json\s*|```$/g, '').trim();
   try {
     return JSON.parse(cleaned);
   } catch {
-    const regions = extractCompleteObjects(cleaned, 'regions');
-    const text_blocks = extractCompleteObjects(cleaned, 'text_blocks');
-    if (regions.length || text_blocks.length) {
-      return { text_blocks, regions };
+    const recovered = {};
+    let total = 0;
+    for (const k of arrayKeys) {
+      const arr = extractCompleteObjects(cleaned, k);
+      recovered[k] = arr;
+      total += arr.length;
     }
+    if (total > 0 || !throwOnEmpty) return recovered;
     throw classifyError(Object.assign(new Error('Vision model returned invalid JSON'), { status: 502 }));
   }
+}
+
+function getVisionKeyPoolOpts() {
+  const primaryVisionKeys = getVisionApiKeys({ includeSpillover: false });
+  const allVisionKeys = getVisionApiKeys({ includeSpillover: true });
+  return {
+    apiKey: env.VISION_API_KEY || env.LLM_API_KEY,
+    apiKeys: allVisionKeys.length ? allVisionKeys : undefined,
+    primaryKeyCount: primaryVisionKeys.length || undefined,
+  };
 }
 
 /**
@@ -176,8 +193,6 @@ function parseJson(text) {
  */
 export async function extractRegions({ imageBuffer, mimeType = 'image/jpeg', page, textHints = [], textChunks = [], cropContext = null, signal, onNotice }) {
   const hint = formatSpatialHints(textChunks, textHints);
-  const primaryVisionKeys = getVisionApiKeys({ includeSpillover: false });
-  const allVisionKeys = getVisionApiKeys({ includeSpillover: true });
   const cropNote = cropContext
     ? ` You are inspecting a HIGH-RESOLUTION ZOOMED CROP of "${cropContext.label || 'complex diagram'}"${cropContext.figure ? ` (figure: ${cropContext.figure})` : ''}. Extract EVERY small block, decision node, label, icon, and connecting arrow visible inside this crop.`
     : '';
@@ -186,9 +201,7 @@ export async function extractRegions({ imageBuffer, mimeType = 'image/jpeg', pag
     system: SYSTEM,
     prompt: `Page ${page}.${cropNote} ${hint}\n\nReturn the JSON now.`,
     model: env.VISION_MODEL || env.LLM_MODEL,
-    apiKey: env.VISION_API_KEY || env.LLM_API_KEY,
-    apiKeys: allVisionKeys.length ? allVisionKeys : undefined,
-    primaryKeyCount: primaryVisionKeys.length || undefined,
+    ...getVisionKeyPoolOpts(),
     parts: [{ inlineData: { mimeType, data: imageBuffer.toString('base64') } }],
     extraTokens: 1800,
     maxOutputTokens: 16384,
@@ -202,7 +215,7 @@ export async function extractRegions({ imageBuffer, mimeType = 'image/jpeg', pag
 
   let text = '';
   for await (const part of stream) text += part;
-  const parsed = parseJson(text);
+  const parsed = parseJsonWithRecovery(text, ['regions'], true);
   return Array.isArray(parsed.regions) ? parsed.regions : [];
 }
 
@@ -219,16 +232,12 @@ export async function analyzeImage({ imageBuffer, mimeType = 'image/jpeg', signa
   } else if (tile && tile.count > 1) {
     where = ` This is slice ${tile.index + 1} of ${tile.count} of a larger diagram; slices overlap slightly. Extract every component and arrow inside this tile.`;
   }
-  const primaryVisionKeys = getVisionApiKeys({ includeSpillover: false });
-  const allVisionKeys = getVisionApiKeys({ includeSpillover: true });
 
   const stream = generateStream({
     system: IMAGE_SYSTEM,
     prompt: `Read this image.${where} Return the JSON now.`,
     model: env.VISION_MODEL || env.LLM_MODEL,
-    apiKey: env.VISION_API_KEY || env.LLM_API_KEY,
-    apiKeys: allVisionKeys.length ? allVisionKeys : undefined,
-    primaryKeyCount: primaryVisionKeys.length || undefined,
+    ...getVisionKeyPoolOpts(),
     parts: [{ inlineData: { mimeType, data: imageBuffer.toString('base64') } }],
     extraTokens: 1800,
     maxOutputTokens: 16384,
@@ -242,7 +251,7 @@ export async function analyzeImage({ imageBuffer, mimeType = 'image/jpeg', signa
 
   let text = '';
   for await (const part of stream) text += part;
-  const parsed = parseJson(text);
+  const parsed = parseJsonWithRecovery(text, ['regions', 'text_blocks'], true);
 
   const textBlocks = (Array.isArray(parsed.text_blocks) ? parsed.text_blocks : [])
     .map((b) => ({ text: String(b.text || '').replace(/\s+/g, ' ').trim(), type: BLOCK_TYPES[b.role] || 'paragraph', rect: boxToRect(b.box_2d) }))
@@ -348,15 +357,7 @@ export async function analyzeArrows({ imageBuffer, mimeType = 'image/png', nodes
 
   let text = '';
   for await (const part of stream) text += part;
-  const cleaned = text.replace(/^```json\s*|```$/g, '').trim();
-  let parsed;
-  try {
-    parsed = JSON.parse(cleaned);
-  } catch {
-    const edges = extractCompleteObjects(cleaned, 'edges');
-    const node_corrections = extractCompleteObjects(cleaned, 'node_corrections');
-    parsed = { edges, node_corrections };
-  }
+  const parsed = parseJsonWithRecovery(text, ['edges', 'node_corrections'], false);
   return {
     edges: Array.isArray(parsed?.edges) ? parsed.edges : [],
     nodeCorrections: Array.isArray(parsed?.node_corrections) ? parsed.node_corrections : [],

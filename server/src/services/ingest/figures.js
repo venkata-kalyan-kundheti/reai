@@ -10,6 +10,19 @@ const pdfjsRoot = path.dirname(require.resolve('pdfjs-dist/package.json'));
 const MIN_IMAGE_PIXELS = 150 * 100; // ignore icons / bullets
 const MIN_PATH_OPS = 8; // vector diagrams are many path operations
 
+const IMAGE_OPS = new Set(
+  [
+    pdfjs.OPS.paintImageXObject,
+    pdfjs.OPS.paintInlineImageXObject,
+    pdfjs.OPS.paintImageMaskXObject,
+    pdfjs.OPS.paintImageXObjectRepeat,
+    pdfjs.OPS.paintImageMaskXObjectRepeat,
+    pdfjs.OPS.paintInlineImageXObjectGroup,
+    pdfjs.OPS.paintImageMaskXObjectGroup,
+    pdfjs.OPS.paintJpegXObject,
+  ].filter((op) => typeof op === 'number')
+);
+
 let canvasLib; // undefined = not tried, null = unavailable
 
 /** @napi-rs/canvas ships prebuilt binaries; if it is missing we just skip diagram analysis. */
@@ -24,11 +37,47 @@ export async function loadCanvas() {
 }
 
 /**
+ * pdf.js NodeCanvasFactory expects the `canvas` package; bridge it to `@napi-rs/canvas`
+ * so pages containing embedded raster images (`paintImageXObject`, masks, patterns) render cleanly.
+ */
+class NapiCanvasFactory {
+  constructor(canvasMod) {
+    this.canvasMod = canvasMod;
+  }
+
+  create(width, height) {
+    const w = Math.ceil(width);
+    const h = Math.ceil(height);
+    if (w <= 0 || h <= 0) throw new Error('Invalid canvas size');
+    const canvas = this.canvasMod.createCanvas(w, h);
+    return { canvas, context: canvas.getContext('2d') };
+  }
+
+  reset(canvasAndContext, width, height) {
+    if (!canvasAndContext?.canvas) throw new Error('Canvas is not specified');
+    const w = Math.ceil(width);
+    const h = Math.ceil(height);
+    if (w <= 0 || h <= 0) throw new Error('Invalid canvas size');
+    canvasAndContext.canvas.width = w;
+    canvasAndContext.canvas.height = h;
+  }
+
+  destroy(canvasAndContext) {
+    if (!canvasAndContext?.canvas) return;
+    canvasAndContext.canvas.width = 0;
+    canvasAndContext.canvas.height = 0;
+    canvasAndContext.canvas = null;
+    canvasAndContext.context = null;
+  }
+}
+
+/**
  * Open a PDF for RENDERING. Note: no `useSystemFonts` - with it, pdf.js in Node
  * silently skips every non-embedded font, so diagram labels would be missing.
  */
 export async function openForRender(pdfPath) {
   const data = new Uint8Array(await fs.readFile(pdfPath));
+  const canvasMod = await loadCanvas();
   return pdfjs.getDocument({
     data,
     isEvalSupported: false,
@@ -36,6 +85,7 @@ export async function openForRender(pdfPath) {
     standardFontDataUrl: path.join(pdfjsRoot, 'standard_fonts') + path.sep,
     cMapUrl: path.join(pdfjsRoot, 'cmaps') + path.sep,
     cMapPacked: true,
+    ...(canvasMod ? { canvasFactory: new NapiCanvasFactory(canvasMod) } : {}),
   }).promise;
 }
 
@@ -48,7 +98,7 @@ export async function scorePage(page) {
 
   for (let i = 0; i < ops.fnArray.length; i++) {
     const fn = ops.fnArray[i];
-    if (fn === O.paintImageXObject || fn === O.paintInlineImageXObject || fn === O.paintJpegXObject) {
+    if (IMAGE_OPS.has(fn)) {
       const a = ops.argsArray[i];
       const w = a?.[1] ?? a?.[0]?.width ?? 0;
       const h = a?.[2] ?? a?.[0]?.height ?? 0;

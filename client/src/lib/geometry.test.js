@@ -46,6 +46,8 @@ describe('client geometry', () => {
       rects: [{ x: 0.1, y: 0.3, w: 0.8, h: 0.05 }, { x: 0.1, y: 0.4, w: 0.5, h: 0.05 }],
     };
     expect(findChunkAtPoint([p2a, p2b], 0.2, 0.32)?.chunkId).toBe('c_2_1');
+    // Line-gap fallback within paragraph bbox keeps hover from flickering to null
+    expect(findChunkAtPoint([p2a, p2b], 0.2, 0.375)?.chunkId).toBe('c_2_1');
     expect(findChunkAtPoint([p2a, p2b], 0.2, 0.7)).toBeNull();
     expect(findChunksInRect([p1, p2a, p2b], 2, { x: 0.15, y: 0.28, w: 0.3, h: 0.14 }).map((c) => c.chunkId)).toEqual(['c_2_1']);
   });

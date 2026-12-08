@@ -7,7 +7,7 @@ import { Chunk } from '../models/Chunk.js';
 import { HttpError } from '../utils/httpError.js';
 import { sha256File } from '../utils/hash.js';
 import { env } from '../config/env.js';
-import { saveUpload, resolveStoragePath, deleteDocumentCascade } from '../services/storage/index.js';
+import { saveUpload, resolveStoragePath, deleteDocumentFiles, deleteDocumentCascade } from '../services/storage/index.js';
 import { runPipeline } from '../services/ingest/pipeline.js';
 import { runImagePipeline } from '../services/ingest/imagePipeline.js';
 import { validateImageHeader } from '../services/ingest/imagePrep.js';
@@ -54,6 +54,7 @@ export async function createDocument(req, res) {
       ownerGuestId: req.guestId,
       fileHash,
       status: 'ready',
+      visionStatus: { $ne: 'failed' },
       expiresAt: { $gt: new Date() },
     });
 
@@ -89,6 +90,7 @@ export async function createDocument(req, res) {
   } catch (err) {
     await fsPromises.unlink(tempPath).catch(() => {});
     if (newDoc) {
+      await deleteDocumentFiles(newDoc._id).catch(() => {});
       await Document.deleteOne({ _id: newDoc._id }).catch(() => {});
     }
     throw err;
@@ -155,7 +157,13 @@ export async function getFile(req, res) {
     'Content-Disposition',
     `inline; filename="${encodeURIComponent(document.originalName)}"`
   );
-  fs.createReadStream(filePath).pipe(res);
+  res.sendFile(filePath, { dotfiles: 'allow' }, (err) => {
+    if (err && !res.headersSent) {
+      res.status(err.statusCode || 500).json({
+        error: { code: 'FILE_STREAM_ERROR', message: 'Could not read document file' },
+      });
+    }
+  });
 }
 
 export async function deleteDocument(req, res) {

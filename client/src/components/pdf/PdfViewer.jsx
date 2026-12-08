@@ -5,6 +5,7 @@ import { PdfPage } from './PdfPage.jsx';
 import { SelectionToolbar } from './SelectionToolbar.jsx';
 import { BackToWhereIWas } from '../common/BackToWhereIWas.jsx';
 import { Spinner } from '../common/Spinner.jsx';
+import { AlertTriangleIcon } from '../common/Icons.jsx';
 import { useViewStore } from '../../store/useViewStore.js';
 import { useDocStore } from '../../store/useDocStore.js';
 import { useScrollSync } from '../../hooks/useScrollSync.js';
@@ -20,9 +21,6 @@ export function PdfViewer({ onAskContext }) {
   const isDrawingBox = useViewStore((s) => s.isDrawingBox);
   const setIsDrawingBox = useViewStore((s) => s.setIsDrawingBox);
   const docData = useDocStore((s) => s.document);
-  const chunks = useDocStore((s) => s.chunks);
-  const segments = useDocStore((s) => s.segments);
-  const sourceToSegmentIndex = useDocStore((s) => s.sourceToSegmentIndex);
   const { scrollToSegment } = useScrollSync();
   const [numPages, setNumPages] = useState(0);
   const [pageHeights, setPageHeights] = useState({});
@@ -79,6 +77,10 @@ export function PdfViewer({ onAskContext }) {
 
   useEffect(() => {
     if (!docData?._id || loadedDocRef.current === docData._id) return undefined;
+    setPdfData(null);
+    setNumPages(0);
+    setPageHeights({});
+    setSelectionPrompt(null);
     const ac = new AbortController();
     loadPdfData(docData._id, ac.signal);
     return () => ac.abort();
@@ -147,11 +149,12 @@ export function PdfViewer({ onAskContext }) {
         );
         if (normRect) {
           selectionRect = { page: pageNumber, rect: normRect };
-          const pageChunks = chunks.filter((c) => c.page === pageNumber);
-          const matchedChunks = findChunksInRect(chunks, pageNumber, normRect);
+          const { chunks: curChunks, segments: curSegments, sourceToSegmentIndex: curIndex } = useDocStore.getState();
+          const pageChunks = curChunks.filter((c) => c.page === pageNumber);
+          const matchedChunks = findChunksInRect(curChunks, pageNumber, normRect);
           primaryChunkId = matchedChunks[0]?.chunkId || null;
           for (const mc of matchedChunks) {
-            const segId = resolveSegmentForChunk(mc, pageChunks, sourceToSegmentIndex, segments);
+            const segId = resolveSegmentForChunk(mc, pageChunks, curIndex, curSegments);
             if (segId) {
               matchedSegmentId = segId;
               break;
@@ -178,7 +181,7 @@ export function PdfViewer({ onAskContext }) {
       window.removeEventListener('mousedown', handleMouseDown);
       window.removeEventListener('mouseup', handleMouseUp);
     };
-  }, [chunks, segments, sourceToSegmentIndex]);
+  }, []);
 
   const handleDocumentLoadSuccess = useCallback(({ numPages }) => {
     setNumPages(numPages);
@@ -216,7 +219,8 @@ export function PdfViewer({ onAskContext }) {
       const h = pageHeights[n] || 800;
       accumulated += h + 20;
       if (accumulated > scrollTop + 200) {
-        useViewStore.getState().setActivePage(n);
+        const view = useViewStore.getState();
+        if (view.activePage !== n) view.setActivePage(n);
         break;
       }
     }
@@ -242,7 +246,9 @@ export function PdfViewer({ onAskContext }) {
 
         {pdfError && (
           <div style={{ padding: '40px', textAlign: 'center', maxWidth: '400px', margin: 'auto' }}>
-            <div style={{ fontSize: '2rem', marginBottom: '8px' }}>⚠️</div>
+            <div style={{ marginBottom: '10px', color: '#ef4444', display: 'flex', justifyContent: 'center' }}>
+              <AlertTriangleIcon size={28} />
+            </div>
             <div style={{ color: '#ef4444', fontWeight: 600, marginBottom: '8px' }}>
               Unable to preview PDF
             </div>

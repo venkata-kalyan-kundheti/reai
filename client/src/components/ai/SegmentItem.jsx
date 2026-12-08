@@ -1,5 +1,6 @@
 import React from 'react';
 import { SourceBadge } from './SourceBadge.jsx';
+import { LightbulbIcon } from '../common/Icons.jsx';
 import { useViewStore } from '../../store/useViewStore.js';
 import { useScrollSync } from '../../hooks/useScrollSync.js';
 
@@ -38,7 +39,8 @@ export function SegmentItem({ segment, onSimplify }) {
     activeSegmentId,
     setActiveSegmentId,
     hoveredSegmentId,
-    setHoveredSegmentId,
+    setHover,
+    clearHover,
   } = useViewStore();
 
   const { scrollToChunk } = useScrollSync();
@@ -102,13 +104,22 @@ export function SegmentItem({ segment, onSimplify }) {
     }
   };
 
+  const handleKeyDown = (e) => {
+    if (e.target !== e.currentTarget) return;
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      handleClick();
+    }
+  };
+
   return (
     <div
       id={`segment-${segment.segmentId}`}
       className={`segment-item segment-kind-${segment.type} ${isActive ? 'active' : ''} ${isHovered ? 'hovered' : ''}`}
       onClick={handleClick}
-      onMouseEnter={() => setHoveredSegmentId(segment.segmentId)}
-      onMouseLeave={() => setHoveredSegmentId(null)}
+      onKeyDown={handleKeyDown}
+      onMouseEnter={() => setHover(null, segment.segmentId)}
+      onMouseLeave={() => clearHover()}
       role="button"
       tabIndex={0}
     >
@@ -124,7 +135,8 @@ export function SegmentItem({ segment, onSimplify }) {
             }}
             title="Explain this concept with simpler terms or an everyday analogy"
           >
-            💡 Explain simpler
+            <LightbulbIcon size={13} />
+            <span>I didn't get this</span>
           </button>
         </div>
       )}

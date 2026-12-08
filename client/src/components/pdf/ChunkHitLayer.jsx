@@ -1,16 +1,24 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { useDocStore } from '../../store/useDocStore.js';
 import { useViewStore } from '../../store/useViewStore.js';
 import { useScrollSync } from '../../hooks/useScrollSync.js';
 import { normToPx, polyToSvgPoints, polylineToSvgPath } from '../../lib/geometry.js';
 import { resolveSegmentForChunk } from '../../lib/segmentIndex.js';
 
+const CONTAINER_ROLES = new Set(['container', 'stage', 'diagram', 'table']);
+const areaOf = (c) => (c.bbox ? c.bbox.w * c.bbox.h : 1);
+const isContainer = (c) => CONTAINER_ROLES.has(c.regionRole);
+const isPolylineChunk = (c) => c.type === 'image_region' && c.regionPathType === 'polyline' && c.regionPolygon?.length >= 2;
+const isPolygonChunk = (c) => c.type === 'image_region' && !isPolylineChunk(c) && c.regionPolygon?.length >= 3;
+const sortForHitLayer = (list) =>
+  [...list].sort((a, b) => (isContainer(b) ? 1 : 0) - (isContainer(a) ? 1 : 0) || areaOf(b) - areaOf(a));
+
 export function ChunkHitLayer({ pageNumber, pageWidth, pageHeight }) {
   const { chunks, segments, sourceToSegmentIndex } = useDocStore();
   const {
     setActiveSegmentId,
-    setHoveredChunkId,
-    setHoveredSegmentId,
+    setHover,
+    clearHover,
     setPinnedSourceId,
     highlightMode,
     hoverSpotlightReady,
@@ -19,35 +27,35 @@ export function ChunkHitLayer({ pageNumber, pageWidth, pageHeight }) {
 
   const { scrollToSegment } = useScrollSync();
 
+  const { pageChunks, polyChunks, polylineChunks, rectChunks, resolvedSegmentMap } = useMemo(() => {
+    const pageList = chunks.filter((c) => c.page === pageNumber);
+    const resolved = new Map();
+    for (const c of pageList) {
+      resolved.set(c.chunkId, resolveSegmentForChunk(c, pageList, sourceToSegmentIndex, segments));
+    }
+    return {
+      pageChunks: pageList,
+      polylineChunks: sortForHitLayer(pageList.filter(isPolylineChunk)),
+      polyChunks: sortForHitLayer(pageList.filter(isPolygonChunk)),
+      rectChunks: sortForHitLayer(pageList.filter((c) => !isPolylineChunk(c) && !isPolygonChunk(c))),
+      resolvedSegmentMap: resolved,
+    };
+  }, [chunks, pageNumber, sourceToSegmentIndex, segments]);
+
   if (!pageWidth || !pageHeight) return null;
 
-  const pageChunks = chunks.filter((c) => c.page === pageNumber);
-  const areaOf = (c) => (c.bbox ? c.bbox.w * c.bbox.h : 1);
-  const isContainer = (c) => ['container', 'stage', 'diagram', 'table'].includes(c.regionRole);
-  // Render larger outer containers first and smaller inner components last so nested parts stay clickable on top.
-  const sortForHitLayer = (list) =>
-    [...list].sort((a, b) => (isContainer(b) ? 1 : 0) - (isContainer(a) ? 1 : 0) || areaOf(b) - areaOf(a));
-
-  const isPolylineChunk = (c) => c.type === 'image_region' && c.regionPathType === 'polyline' && c.regionPolygon?.length >= 2;
-  const isPolygonChunk = (c) => c.type === 'image_region' && !isPolylineChunk(c) && c.regionPolygon?.length >= 3;
-  const polylineChunks = sortForHitLayer(pageChunks.filter(isPolylineChunk));
-  const polyChunks = sortForHitLayer(pageChunks.filter(isPolygonChunk));
-  const rectChunks = sortForHitLayer(pageChunks.filter((c) => !isPolylineChunk(c) && !isPolygonChunk(c)));
-
   const handleEnter = (chunk) => {
-    const targetSegId = resolveSegmentForChunk(chunk, pageChunks, sourceToSegmentIndex, segments);
-    setHoveredChunkId(chunk.chunkId);
-    if (targetSegId) setHoveredSegmentId(targetSegId);
+    const targetSegId = resolvedSegmentMap.get(chunk.chunkId) || null;
+    setHover(chunk.chunkId, targetSegId);
   };
 
   const handleLeave = () => {
-    setHoveredChunkId(null);
-    setHoveredSegmentId(null);
+    clearHover();
   };
 
   const handleClick = (chunk, e) => {
     e.stopPropagation();
-    const targetSegId = resolveSegmentForChunk(chunk, pageChunks, sourceToSegmentIndex, segments);
+    const targetSegId = resolvedSegmentMap.get(chunk.chunkId) || null;
     setPinnedSourceId(chunk.chunkId);
     if (targetSegId) {
       setActiveSegmentId(targetSegId);
@@ -56,7 +64,7 @@ export function ChunkHitLayer({ pageNumber, pageWidth, pageHeight }) {
   };
 
   const getTitle = (chunk) => {
-    const targetSegId = resolveSegmentForChunk(chunk, pageChunks, sourceToSegmentIndex, segments);
+    const targetSegId = resolvedSegmentMap.get(chunk.chunkId);
     if (chunk.type === 'image_region') {
       return `${chunk.label || 'Part'}${chunk.regionRole ? ` [${chunk.regionRole}]` : ''}: ${chunk.text}${targetSegId ? ' • Click to jump to explanation' : ''}`;
     }

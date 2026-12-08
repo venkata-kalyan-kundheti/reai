@@ -40,7 +40,7 @@ export function pointInRect(x, y, rect) {
   );
 }
 
-/** Hit-test normalized coordinates against a page's text chunks (checking exact line rects first). */
+/** Hit-test normalized coordinates against a page's text chunks (checking exact line rects first, then paragraph bbox). */
 export function findChunkAtPoint(pageChunks = [], x, y, pad = 0.004) {
   let best = null;
   let bestArea = Infinity;
@@ -52,6 +52,19 @@ export function findChunkAtPoint(pageChunks = [], x, y, pad = 0.004) {
     );
     if (!hit) continue;
     const area = (chunk.bbox.w || 1) * (chunk.bbox.h || 1);
+    if (area < bestArea) {
+      best = chunk;
+      bestArea = area;
+    }
+  }
+  if (best) return best;
+
+  // Fallback to paragraph bbox so moving over line-spacing gaps doesn't drop paragraph hover
+  for (const chunk of pageChunks) {
+    const r = chunk?.bbox;
+    if (!r) continue;
+    if (x < r.x - pad || x > r.x + r.w + pad || y < r.y - pad || y > r.y + r.h + pad) continue;
+    const area = (r.w || 1) * (r.h || 1);
     if (area < bestArea) {
       best = chunk;
       bestArea = area;

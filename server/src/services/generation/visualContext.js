@@ -69,18 +69,19 @@ export async function loadDocumentVisualParts(doc, sectionChunks = null) {
     const regionChunks = sectionChunks.filter((c) => c.type === 'image_region' && c.bbox && c.page);
     if (!regionChunks.length) return EMPTY;
 
-    // Group regions into figure crops by (page, figure) and attach up to 2 crops per section.
+    // Group regions into figure crops by (page, figure) and attach up to 4 crops per section in page order.
     const groups = new Map();
     for (const r of regionChunks) {
-      const gKey = `${r.page}:${r.figure || 'Figure'}`;
-      if (!groups.has(gKey)) groups.set(gKey, { page: r.page, figure: r.figure || 'Figure', rects: [], count: 0 });
+      const figName = String(r.figure || 'Figure').replace(/\s+/g, ' ').trim();
+      const gKey = `${r.page}:${figName.toLowerCase()}`;
+      if (!groups.has(gKey)) groups.set(gKey, { page: r.page, figure: figName || 'Figure', rects: [], count: 0 });
       const g = groups.get(gKey);
       g.rects.push(r.bbox);
       g.count++;
     }
     const topGroups = [...groups.values()]
-      .sort((a, b) => b.count - a.count || a.page - b.page)
-      .slice(0, 2);
+      .sort((a, b) => a.page - b.page || b.count - a.count)
+      .slice(0, 4);
 
     const pdf = await openForRender(resolveStoragePath(doc.storageKey));
     try {

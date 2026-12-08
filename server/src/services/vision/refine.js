@@ -97,9 +97,7 @@ function solidFromMask(mask, w, h, extraSeeds = null) {
   return solid;
 }
 
-/** Square-structuring-element dilation with Chebyshev radius r, in O(n) via prefix sums. */
-function dilate(mask, w, h, r) {
-  if (r <= 0) return mask.slice();
+function buildPrefixSum(mask, w, h) {
   const W = w + 1;
   const ps = new Int32Array(W * (h + 1));
   for (let y = 0; y < h; y++) {
@@ -109,6 +107,14 @@ function dilate(mask, w, h, r) {
       ps[(y + 1) * W + (x + 1)] = ps[y * W + (x + 1)] + row;
     }
   }
+  return ps;
+}
+
+/** Square-structuring-element dilation with Chebyshev radius r, in O(n) via prefix sums. */
+function dilate(mask, w, h, r) {
+  if (r <= 0) return mask.slice();
+  const W = w + 1;
+  const ps = buildPrefixSum(mask, w, h);
   const out = new Uint8Array(w * h);
   for (let y = 0; y < h; y++) {
     const y0 = Math.max(0, y - r), y1 = Math.min(h, y + r + 1);
@@ -125,14 +131,7 @@ function dilate(mask, w, h, r) {
 export function erode(mask, w, h, r) {
   if (r <= 0) return mask.slice();
   const W = w + 1;
-  const ps = new Int32Array(W * (h + 1));
-  for (let y = 0; y < h; y++) {
-    let row = 0;
-    for (let x = 0; x < w; x++) {
-      row += mask[y * w + x];
-      ps[(y + 1) * W + (x + 1)] = ps[y * W + (x + 1)] + row;
-    }
-  }
+  const ps = buildPrefixSum(mask, w, h);
   const out = new Uint8Array(w * h);
   const size = (2 * r + 1) * (2 * r + 1);
   for (let y = r; y < h - r; y++) {

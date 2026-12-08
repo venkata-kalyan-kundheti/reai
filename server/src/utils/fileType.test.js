@@ -33,8 +33,11 @@ describe('readImageSize (header only)', () => {
     const gif = Buffer.concat([Buffer.from('GIF89a'), Buffer.from([120, 0, 80, 0]), Buffer.alloc(10)]);
     expect(readImageSize(gif)).toEqual({ width: 120, height: 80 });
   });
-  it('returns null on garbage instead of throwing', () => {
+  it('returns null on garbage or corrupt marker lengths instead of throwing or hanging', () => {
     expect(readImageSize(Buffer.alloc(40), 'png')).toEqual({ width: 0, height: 0 });
     expect(readImageSize(Buffer.alloc(5), 'jpeg')).toBeNull();
+    // Corrupt JPEG with APP0 segment length < 2
+    const badJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+    expect(readImageSize(badJpeg, 'jpeg')).toBeNull();
   });
 });
