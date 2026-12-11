@@ -12,5 +12,6 @@ export const storedSegmentSchema = segmentSchema.extend({
   segmentId: z.string(),
   order: z.number().int().min(0),
   confidence: z.enum(['high', 'low']).default('high'),
+  confidenceReason: z.string().optional(),
 });
 

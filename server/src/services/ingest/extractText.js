@@ -45,11 +45,11 @@ export async function extractText(pdfPath) {
         const content = await page.getTextContent();
         for (const item of content.items) {
           if (typeof item.str !== 'string' || item.str.trim() === '') continue;
-          if (!isHorizontalItem(item, viewport)) continue;
+          const isHorizontal = isHorizontalItem(item, viewport);
           const rect = textItemToRect(item, viewport, content.styles?.[item.fontName]);
-          const fontSize = Math.abs(item.height) || Math.abs(item.transform[3]) || 0;
+          const fontSize = Math.abs(item.height) || Math.abs(item.transform[3]) || Math.hypot(item.transform[0], item.transform[1]) || 0;
           if (!rect || !fontSize) continue;
-          meta.items.push({ str: item.str, rect, fontSize, hasEOL: !!item.hasEOL });
+          meta.items.push({ str: item.str, rect, fontSize, hasEOL: !!item.hasEOL, isHorizontal });
         }
       }
       page.cleanup();

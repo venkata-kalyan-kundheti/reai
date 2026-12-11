@@ -8,7 +8,7 @@ import { getVisionProvider } from '../vision/index.js';
 import { normalizeRegions, regionToChunk } from '../vision/regions.js';
 import { classifyError, USER_MESSAGES } from '../llm/errors.js';
 import { normalizeImage, prepareHighResForVision, MAX_SIDE } from './imagePrep.js';
-import { planTiles, planGrid, planComplexCrops, mapRectFromTile, mergeTileResults, mergeStageWithCrops } from './imageTiles.js';
+import { planTiles, planGrid, planComplexCrops, mapRectFromTile, mergeTileResults, mergeStageWithCrops, namespaceRegionIds } from './imageTiles.js';
 import { refineAnalysis } from '../vision/refine.js';
 import { enrichWithArrowPass } from '../vision/arrows.js';
 import { env, getVisionApiKeys } from '../../config/env.js';
@@ -16,6 +16,7 @@ import { loadCanvas } from './figures.js';
 import { chunkId } from '../../utils/ids.js';
 import { mapLimit } from '../../utils/asyncLimit.js';
 import { iou } from '../vision/regions.js';
+import { indexDocumentEmbeddings } from '../llm/embeddings.js';
 
 /** Crop a normalized tile out of the image at crisp resolution (PNG for diagrams, JPEG for huge/photo crops). */
 async function cropTile(buffer, tile, preferPng = true) {
@@ -67,7 +68,7 @@ function looksUltraDenseTile(result) {
   return regions.length >= 16 || (regions.length >= 6 && low / regions.length >= 0.35);
 }
 
-async function readTiles({ provider, buffer, mimeType = 'image/jpeg', tiles, maxDepth = 1, sourceWidth = 0, sourceHeight = 0 }) {
+async function readTiles({ provider, buffer, mimeType = 'image/jpeg', tiles, maxDepth = 1, sourceWidth = 0, sourceHeight = 0, prefixSeed = 't' }) {
   const poolSize = getVisionApiKeys({ includeSpillover: true }).length;
   const concurrency = Math.min(tiles.length, Math.max(2, poolSize || 2));
   const preferPng = mimeType === 'image/png';
@@ -80,6 +81,7 @@ async function readTiles({ provider, buffer, mimeType = 'image/jpeg', tiles, max
       cropContext: tile.cropContext || null,
     });
 
+    const tilePrefix = `${prefixSeed}${i}_`;
     // Recursive zoom: if a crop is still very dense and covers enough native pixels, split into 2x2 sub-crops.
     const nativeW = sourceWidth ? tile.w * sourceWidth : cropped.width;
     const nativeH = sourceHeight ? tile.h * sourceHeight : cropped.height;
@@ -97,10 +99,22 @@ async function readTiles({ provider, buffer, mimeType = 'image/jpeg', tiles, max
           maxDepth: maxDepth - 1,
           sourceWidth,
           sourceHeight,
+          prefixSeed: `${tilePrefix}s`,
         });
         const mappedFirst = {
-          textBlocks: (part.textBlocks || []).map((b) => ({ ...b, rect: mapRectFromTile(b.rect, tile) })),
-          regions: (part.regions || []).map((r) => ({ ...r, rect: mapRectFromTile(r.rect, tile) })),
+          textBlocks: (part.textBlocks || []).map((b) => ({
+            ...b,
+            clippedFromEdge: isClippedAtCutBorder(b.rect, tile),
+            rect: mapRectFromTile(b.rect, tile),
+          })),
+          regions: namespaceRegionIds(
+            (part.regions || []).map((r) => ({
+              ...r,
+              clippedFromEdge: isClippedAtCutBorder(r.rect, tile),
+              rect: mapRectFromTile(r.rect, tile),
+            })),
+            `${tilePrefix}root_`
+          ),
         };
         if ((subMerged.regions.length + subMerged.textBlocks.length) >= (part.regions.length + part.textBlocks.length) * 0.75) {
           return mergeGlobalContainers(mappedFirst, subMerged);
@@ -116,23 +130,27 @@ async function readTiles({ provider, buffer, mimeType = 'image/jpeg', tiles, max
         clippedFromEdge: isClippedAtCutBorder(b.rect, tile),
         rect: mapRectFromTile(b.rect, tile),
       })),
-      regions: (part.regions || []).map((r) => ({
-        ...r,
-        clippedFromEdge: isClippedAtCutBorder(r.rect, tile),
-        rect: mapRectFromTile(r.rect, tile),
-      })),
+      regions: namespaceRegionIds(
+        (part.regions || []).map((r) => ({
+          ...r,
+          clippedFromEdge: isClippedAtCutBorder(r.rect, tile),
+          rect: mapRectFromTile(r.rect, tile),
+        })),
+        tilePrefix
+      ),
     };
   });
   return mergeTileResults(results);
 }
 
 function mergeGlobalContainers(first, tiled) {
-  const outer = (first.regions || []).filter((r) => {
+  const s1Regions = namespaceRegionIds(first.regions || [], 's1_');
+  const outer = s1Regions.filter((r) => {
     const isContainer = r.role === 'container' || r.role === 'stage' || r.role === 'diagram' || r.role === 'table' || (r.rect && r.rect.w * r.rect.h >= 0.08);
     if (!isContainer || !r.rect) return false;
-    return !tiled.regions.some((t) => iou(t.rect, r.rect) >= 0.5);
+    return !tiled.regions.some((t) => !t.clippedFromEdge && iou(t.rect, r.rect) >= 0.5);
   });
-  return outer.length ? { textBlocks: tiled.textBlocks, regions: [...outer, ...tiled.regions] } : tiled;
+  return outer.length ? mergeTileResults([{ textBlocks: [], regions: outer }, tiled]) : tiled;
 }
 
 /**
@@ -230,8 +248,24 @@ export async function runImagePipeline(documentId) {
       logger,
     });
 
-    // text blocks in reading order (top to bottom, then left to right)
-    const blocks = [...textBlocks].sort((a, b) => a.rect.y - b.rect.y || a.rect.x - b.rect.x);
+    const regions = normalizeRegions(rawRegions, 1);
+
+    // Drop duplicate text_blocks that sit completely inside non-container component boxes (or duplicate heading boxes)
+    const leafRegions = regions.filter((r) => !['diagram', 'container', 'stage', 'table', 'edge', 'bus', 'control_signal'].includes(r.role));
+    const blocks = [...textBlocks]
+      .sort((a, b) => a.rect.y - b.rect.y || a.rect.x - a.rect.x)
+      .filter((b) => {
+        if (!b?.rect) return false;
+        const ba = b.rect.w * b.rect.h;
+        if (ba <= 0) return false;
+        return !leafRegions.some((r) => {
+          if (b.type === 'heading' && r.role !== 'heading' && r.role !== 'caption') return false;
+          const ix = Math.max(0, Math.min(b.rect.x + b.rect.w, r.rect.x + r.rect.w) - Math.max(b.rect.x, r.rect.x));
+          const iy = Math.max(0, Math.min(b.rect.y + b.rect.h, r.rect.y + r.rect.h) - Math.max(b.rect.y, r.rect.y));
+          return (ix * iy) / ba >= 0.85;
+        });
+      });
+
     const textChunks = blocks.map((b, i) => ({
       documentId: doc._id,
       chunkId: chunkId(1, i),
@@ -244,8 +278,6 @@ export async function runImagePipeline(documentId) {
       fontSize: 10,
       column: 0,
     }));
-
-    const regions = normalizeRegions(rawRegions, 1);
     const regionChunks = regions.map((r, i) => regionToChunk(r, { documentId: doc._id, page: 1, order: textChunks.length - 1 + (i + 1) / 1000 }));
 
     const all = [...textChunks, ...regionChunks];
@@ -271,6 +303,9 @@ export async function runImagePipeline(documentId) {
         regionCount: regionChunks.length,
       }
     );
+    setImmediate(() => {
+      indexDocumentEmbeddings(doc._id).catch(() => {});
+    });
   } catch (err) {
     const known = err instanceof HttpError;
     const e = known ? null : classifyError(err);

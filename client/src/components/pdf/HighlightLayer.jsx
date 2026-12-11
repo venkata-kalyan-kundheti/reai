@@ -22,13 +22,69 @@ function polylineMidAnchor(poly, pageWidth, pageHeight) {
   return { left: mx - 6, top: my - 6, width: 12, height: 12 };
 }
 
-function renderPolylineHighlight(chunk, className, key, pageWidth, pageHeight, animated) {
-  const pathD = polylineToSvgPath(chunk.regionPolygon, pageWidth, pageHeight);
+function distPtToSegNorm(pt, a, b) {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq <= 1e-9) return { dist: Math.hypot(pt.x - a.x, pt.y - a.y), t: 0, proj: { x: a.x, y: a.y } };
+  const t = Math.max(0, Math.min(1, ((pt.x - a.x) * dx + (pt.y - a.y) * dy) / lenSq));
+  const proj = { x: a.x + t * dx, y: a.y + t * dy };
+  return { dist: Math.hypot(pt.x - proj.x, pt.y - proj.y), t, proj };
+}
+
+function closestOnPolyNorm(pt, poly) {
+  let best = { dist: Infinity, segIdx: 0, t: 0, proj: pt };
+  for (let i = 0; i < poly.length - 1; i++) {
+    const m = distPtToSegNorm(pt, poly[i], poly[i + 1]);
+    if (m.dist < best.dist) best = { ...m, segIdx: i };
+  }
+  return best;
+}
+
+function slicePolyNorm(poly, m0, m1) {
+  const posA = m0.segIdx + m0.t;
+  const posB = m1.segIdx + m1.t;
+  const pts = [m0.proj];
+  if (posA <= posB) {
+    for (let i = m0.segIdx + 1; i <= m1.segIdx; i++) pts.push(poly[i]);
+  } else {
+    for (let i = m0.segIdx; i >= m1.segIdx + 1; i--) pts.push(poly[i]);
+  }
+  pts.push(m1.proj);
+  const dedup = [];
+  for (const p of pts) {
+    const prev = dedup.at(-1);
+    if (!prev || Math.hypot(p.x - prev.x, p.y - prev.y) > 0.002) dedup.push(p);
+  }
+  return dedup;
+}
+
+function isDiagonalTwoPt(poly) {
+  return (
+    Array.isArray(poly) &&
+    poly.length === 2 &&
+    Math.abs(poly[1].x - poly[0].x) > 0.025 &&
+    Math.abs(poly[1].y - poly[0].y) > 0.025
+  );
+}
+
+function normBoxIou(a, b) {
+  if (!a || !b) return 0;
+  const ix = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x));
+  const iy = Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+  const inter = ix * iy;
+  const union = a.w * a.h + b.w * b.h - inter;
+  return union > 0 ? inter / union : 0;
+}
+
+function renderPolylineHighlight(chunk, className, key, pageWidth, pageHeight, animated, overridePolygon = null) {
+  const poly = overridePolygon || chunk.regionPolygon;
+  const pathD = polylineToSvgPath(poly, pageWidth, pageHeight);
   if (!pathD) return null;
   const strokeColor = highlightStrokeColor(className);
   return (
     <g key={key}>
-      <path d={pathD} fill="none" stroke={strokeColor} strokeWidth="6" strokeOpacity="0.35" strokeLinecap="round" strokeLinejoin="round" />
+      <path d={pathD} fill="none" stroke={strokeColor} strokeWidth="6" strokeOpacity="0.3" strokeLinecap="round" strokeLinejoin="round" />
       <path
         d={pathD}
         fill="none"
@@ -39,7 +95,7 @@ function renderPolylineHighlight(chunk, className, key, pageWidth, pageHeight, a
         className={animated ? 'arrow-flow-pulse' : ''}
         strokeDasharray={animated ? '12 6' : 'none'}
       />
-      {chunk.regionRole !== 'bus' && renderArrowhead(chunk.regionPolygon, pageWidth, pageHeight, strokeColor)}
+      {chunk.regionRole !== 'bus' && renderArrowhead(poly, pageWidth, pageHeight, strokeColor)}
     </g>
   );
 }
@@ -48,7 +104,7 @@ export function HighlightLayer({ pageNumber, pageWidth, pageHeight }) {
   const uid = useId().replace(/:/g, '');
   const maskId = `dim-${uid}`;
   const glowId = `glow-${uid}`;
-  const { segments, followups, chunkMap, flowGraph } = useDocStore();
+  const { segments, followups, chunks, chunkMap, flowGraph } = useDocStore();
   const {
     activeSegmentId,
     hoveredSegmentId,
@@ -79,6 +135,19 @@ export function HighlightLayer({ pageNumber, pageWidth, pageHeight }) {
     return { cascadeChunkIds: nodeIds, cascadeEdgeIds: edgeIds };
   }, [hoveredChunkId, pinnedSourceId, flowGraph]);
 
+  const pageCurves = useMemo(
+    () =>
+      chunks.filter(
+        (c) =>
+          c.page === pageNumber &&
+          c.type === 'image_region' &&
+          c.regionPathType === 'polyline' &&
+          Array.isArray(c.regionPolygon) &&
+          c.regionPolygon.length >= 3
+      ),
+    [chunks, pageNumber]
+  );
+
   if (!pointingEnabled || !pageWidth || !pageHeight) return null;
 
   const isSpotlight = highlightMode === 'spotlight';
@@ -93,11 +162,44 @@ export function HighlightLayer({ pageNumber, pageWidth, pageHeight }) {
   const holes = [];
   const pillRequests = [];
   const labelObstacles = [];
+  const drawnChunkIds = new Set();
+  const drawnNonEdgeRegions = [];
+  const drawnPolylines = [];
+  const queuedChunkIds = new Set();
   let hasAnySpotlightTarget = false;
 
-  const addObstacle = (chunk, isPolyline) => {
-    if (isPolyline && chunk.regionPolygon?.length >= 2) {
-      labelObstacles.push(polylineMidAnchor(chunk.regionPolygon, pageWidth, pageHeight));
+  const findCoveringCurve = (chunk) => {
+    if (!isDiagonalTwoPt(chunk?.regionPolygon) || !pageCurves.length) return null;
+    const p0 = chunk.regionPolygon[0];
+    const p1 = chunk.regionPolygon[1];
+    for (const curve of pageCurves) {
+      if (curve.chunkId === chunk.chunkId) continue;
+      const m0 = closestOnPolyNorm(p0, curve.regionPolygon);
+      const m1 = closestOnPolyNorm(p1, curve.regionPolygon);
+      if (m0.dist <= 0.065 && m1.dist <= 0.065) {
+        return { curve, m0, m1 };
+      }
+    }
+    return null;
+  };
+
+  const resolvePolylineGeometry = (chunk) => {
+    const match = findCoveringCurve(chunk);
+    if (!match) return { poly: chunk.regionPolygon, coveredByDrawnCurve: false };
+    if (queuedChunkIds.has(match.curve.chunkId)) {
+      return { poly: chunk.regionPolygon, coveredByDrawnCurve: true };
+    }
+    const sliced = slicePolyNorm(match.curve.regionPolygon, match.m0, match.m1);
+    return {
+      poly: sliced.length >= 3 ? sliced : chunk.regionPolygon,
+      coveredByDrawnCurve: false,
+    };
+  };
+
+  const addObstacle = (chunk, isPolyline, effectivePoly = null) => {
+    const poly = effectivePoly || chunk.regionPolygon;
+    if (isPolyline && poly?.length >= 2) {
+      labelObstacles.push(polylineMidAnchor(poly, pageWidth, pageHeight));
       return;
     }
     for (const rect of chunk.rects?.length ? chunk.rects : [chunk.bbox]) {
@@ -106,12 +208,13 @@ export function HighlightLayer({ pageNumber, pageWidth, pageHeight }) {
     }
   };
 
-  const queueTagPill = (chunk, isPolyline, className) => {
+  const queueTagPill = (chunk, isPolyline, className, effectivePoly = null) => {
     if (!regionLabelsEnabled || chunk.type !== 'image_region') return;
     const labelText = chunk.label || (chunk.text ? chunk.text.split(':')[0] : null);
     if (!labelText) return;
-    const anchorRect = isPolyline && chunk.regionPolygon?.length >= 2
-      ? polylineMidAnchor(chunk.regionPolygon, pageWidth, pageHeight)
+    const poly = effectivePoly || chunk.regionPolygon;
+    const anchorRect = isPolyline && poly?.length >= 2
+      ? polylineMidAnchor(poly, pageWidth, pageHeight)
       : normToPx(chunk.bbox, pageWidth, pageHeight);
     if (!anchorRect) return;
 
@@ -164,6 +267,33 @@ export function HighlightLayer({ pageNumber, pageWidth, pageHeight }) {
     }
   };
 
+  const shouldSkipDuplicateChunk = (chunk, isPolyline, effectivePoly = null) => {
+    if (drawnChunkIds.has(chunk.chunkId)) return true;
+    if (chunk.type !== 'image_region' || !chunk.bbox || !chunk.label) return false;
+    const lbl = chunk.label.toLowerCase().replace(/\s+/g, ' ').trim();
+    if (isPolyline) {
+      const poly = effectivePoly || chunk.regionPolygon || [];
+      const p0 = poly[0];
+      const p1 = poly.at(-1);
+      const isDup = drawnPolylines.some((prev) => {
+        if (prev.label !== lbl) return false;
+        if (normBoxIou(prev.bbox, chunk.bbox) > 0.7) return true;
+        if (!p0 || !p1 || !prev.p0 || !prev.p1) return false;
+        return (
+          (Math.hypot(p0.x - prev.p0.x, p0.y - prev.p0.y) < 0.04 && Math.hypot(p1.x - prev.p1.x, p1.y - prev.p1.y) < 0.04) ||
+          (Math.hypot(p0.x - prev.p1.x, p0.y - prev.p1.y) < 0.04 && Math.hypot(p1.x - prev.p0.x, p1.y - prev.p0.y) < 0.04)
+        );
+      });
+      if (!isDup) drawnPolylines.push({ label: lbl, bbox: chunk.bbox, p0, p1 });
+      return isDup;
+    }
+    const isDup = drawnNonEdgeRegions.some(
+      (prev) => prev.label === lbl && normBoxIou(prev.bbox, chunk.bbox) > 0.42
+    );
+    if (!isDup) drawnNonEdgeRegions.push({ label: lbl, bbox: chunk.bbox });
+    return isDup;
+  };
+
   const addCutoutOnly = (chunkId, className, keyPrefix) => {
     const chunk = chunkMap.get(chunkId);
     if (!chunk) return;
@@ -171,13 +301,24 @@ export function HighlightLayer({ pageNumber, pageWidth, pageHeight }) {
     if (chunk.page !== pageNumber) return;
 
     const isRegion = chunk.type === 'image_region';
+    const isLowConf = className.includes('low-confidence') || (isRegion && chunk.regionConfidence === 'low');
     const isPolyline = isRegion && chunk.regionPathType === 'polyline' && chunk.regionPolygon?.length >= 2;
+    let effectivePoly = chunk.regionPolygon;
+    if (isPolyline) {
+      const resolved = resolvePolylineGeometry(chunk);
+      if (resolved.coveredByDrawnCurve) return;
+      effectivePoly = resolved.poly;
+    }
+    if (shouldSkipDuplicateChunk(chunk, isPolyline, effectivePoly)) return;
+    drawnChunkIds.add(chunkId);
+
     const hasPolygon = isRegion && !isPolyline && chunk.regionPolygon?.length >= 3;
-    const strokeColor = highlightStrokeColor(className);
+    const strokeColor = isLowConf ? '#fb923c' : highlightStrokeColor(className);
+    const dashPattern = isLowConf ? '6 4' : undefined;
 
     if (isPolyline) {
-      holes.push({ polyline: chunk.regionPolygon });
-      const el = renderPolylineHighlight(chunk, className, `${keyPrefix}-${chunkId}-spotlight-polyline`, pageWidth, pageHeight, true);
+      holes.push({ polyline: effectivePoly });
+      const el = renderPolylineHighlight(chunk, className, `${keyPrefix}-${chunkId}-spotlight-polyline`, pageWidth, pageHeight, true, effectivePoly);
       if (el) svgElements.push(el);
     } else if (hasPolygon) {
       holes.push({ polygon: chunk.regionPolygon });
@@ -190,6 +331,7 @@ export function HighlightLayer({ pageNumber, pageWidth, pageHeight }) {
             fill="none"
             stroke={strokeColor}
             strokeWidth="2.5"
+            strokeDasharray={dashPattern}
             filter={`url(#${glowId})`}
           />
         );
@@ -200,7 +342,7 @@ export function HighlightLayer({ pageNumber, pageWidth, pageHeight }) {
         const px = normToPx(rect, pageWidth, pageHeight);
         if (!px) return;
         holes.push(px);
-        if (isRegion) {
+        if (isRegion || isLowConf) {
           svgElements.push(
             <rect
               key={`${keyPrefix}-${chunkId}-spotlight-rect-${rIdx}`}
@@ -208,18 +350,19 @@ export function HighlightLayer({ pageNumber, pageWidth, pageHeight }) {
               y={px.top}
               width={px.width}
               height={px.height}
-              rx={6}
+              rx={isRegion ? 6 : 3}
               fill="none"
               stroke={strokeColor}
               strokeWidth="2.5"
+              strokeDasharray={dashPattern}
             />
           );
         }
       });
     }
 
-    addObstacle(chunk, isPolyline);
-    if (isRegion) queueTagPill(chunk, isPolyline, className);
+    addObstacle(chunk, isPolyline, effectivePoly);
+    if (isRegion) queueTagPill(chunk, isPolyline, className, effectivePoly);
   };
 
   const addChunk = (chunkId, className, keyPrefix) => {
@@ -235,17 +378,26 @@ export function HighlightLayer({ pageNumber, pageWidth, pageHeight }) {
 
     const isActive = className.includes('active') || className.includes('hover') || className.includes('pinned');
     const isPolyline = isRegion && chunk.regionPathType === 'polyline' && chunk.regionPolygon?.length >= 2;
+    let effectivePoly = chunk.regionPolygon;
+    if (isPolyline && chunk.regionPolygon?.length >= 2) {
+      const resolved = resolvePolylineGeometry(chunk);
+      if (resolved.coveredByDrawnCurve) return;
+      effectivePoly = resolved.poly;
+    }
+    if (shouldSkipDuplicateChunk(chunk, isPolyline, effectivePoly)) return;
+    drawnChunkIds.add(chunkId);
+
     const hasPolygon = isRegion && !isPolyline && chunk.regionPolygon?.length >= 3;
 
     if (isPolyline && chunk.regionPolygon?.length >= 2) {
-      const el = renderPolylineHighlight(chunk, className, `${keyPrefix}-${chunkId}-polyline`, pageWidth, pageHeight, isActive);
+      const el = renderPolylineHighlight(chunk, className, `${keyPrefix}-${chunkId}-polyline`, pageWidth, pageHeight, isActive, effectivePoly);
       if (el) {
         svgElements.push(el);
         if (!inBlueIntro && isActive) {
-          holes.push({ polyline: chunk.regionPolygon });
+          holes.push({ polyline: effectivePoly });
         }
-        addObstacle(chunk, true);
-        if (isActive) queueTagPill(chunk, true, className);
+        addObstacle(chunk, true, effectivePoly);
+        if (isActive) queueTagPill(chunk, true, className, effectivePoly);
       }
     } else if (hasPolygon && isRegion) {
       const points = polyToSvgPoints(chunk.regionPolygon, pageWidth, pageHeight);
@@ -288,14 +440,22 @@ export function HighlightLayer({ pageNumber, pageWidth, pageHeight }) {
     }
   };
 
+  // Pre-collect active/hovered chunk IDs so straight 2-point diagonal shortcuts yield to active curves cleanly.
+  const queueDrawList = (entries) => {
+    for (const [id] of entries) queuedChunkIds.add(id);
+    for (const [id, cls, prefix] of entries) addChunk(id, cls, prefix);
+  };
+
   // Workflow walkthrough
   if (hasWalkthrough) {
+    const walkEntries = [];
     walkthrough.steps.forEach((segId, i) => {
       if (inClearSpotlight && i !== walkthrough.index) return;
       if (i > walkthrough.index) return;
       const seg = findSegmentById(segments, followups, segId);
-      for (const src of seg?.sources || []) addChunk(src, i === walkthrough.index ? 'active walk-current' : 'walk-visited', `walk${i}`);
+      for (const src of seg?.sources || []) walkEntries.push([src, i === walkthrough.index ? 'active walk-current' : 'walk-visited', `walk${i}`]);
     });
+    queueDrawList(walkEntries);
     flushTagPills();
     return (
       <div className="highlight-layer">
@@ -311,44 +471,45 @@ export function HighlightLayer({ pageNumber, pageWidth, pageHeight }) {
     );
   }
 
+  const drawEntries = [];
   if (isSpotlight && isHovering) {
     // In spotlight mode, hovering focuses on the hovered chunk/segment and illuminates its pointing arrows
     if (hoveredChunkId) {
-      addChunk(hoveredChunkId, 'hovered-direct hovered', 'hover-direct');
+      drawEntries.push([hoveredChunkId, 'hovered-direct hovered', 'hover-direct']);
       for (const eId of cascadeEdgeIds) {
-        if (eId !== hoveredChunkId) addChunk(eId, 'cascade', 'arrow-cascade');
+        if (eId !== hoveredChunkId) drawEntries.push([eId, 'cascade', 'arrow-cascade']);
       }
     } else if (hoveredSegmentId) {
       const hovered = findSegmentById(segments, followups, hoveredSegmentId);
-      for (const sId of hovered?.sources || []) addChunk(sId, 'hovered', 'hover');
+      for (const sId of hovered?.sources || []) drawEntries.push([sId, 'hovered', 'hover']);
     }
     if (inBlueIntro) {
       for (const cascId of cascadeChunkIds) {
-        if (cascId !== hoveredChunkId) addChunk(cascId, 'cascade', 'cascade');
+        if (cascId !== hoveredChunkId) drawEntries.push([cascId, 'cascade', 'cascade']);
       }
     }
   } else {
-    if (pinnedSourceId) addChunk(pinnedSourceId, 'pinned active', 'pinned');
+    if (pinnedSourceId) drawEntries.push([pinnedSourceId, 'pinned active', 'pinned']);
 
     const activeSegment = findSegmentById(segments, followups, activeSegmentId);
     if (activeSegment) {
       const cls = `active ${activeSegment.confidence === 'low' ? 'low-confidence' : ''}`;
-      for (const sId of activeSegment.sources || []) addChunk(sId, cls, 'active');
+      for (const sId of activeSegment.sources || []) drawEntries.push([sId, cls, 'active']);
     }
 
     if (hoveredSegmentId && hoveredSegmentId !== activeSegmentId) {
       const hovered = findSegmentById(segments, followups, hoveredSegmentId);
-      for (const sId of hovered?.sources || []) addChunk(sId, 'hovered', 'hover');
+      for (const sId of hovered?.sources || []) drawEntries.push([sId, 'hovered', 'hover']);
     }
 
     if (hoveredChunkId && !activeSegment?.sources?.includes(hoveredChunkId) && pinnedSourceId !== hoveredChunkId) {
-      addChunk(hoveredChunkId, 'hovered-direct hovered', 'hover-direct');
+      drawEntries.push([hoveredChunkId, 'hovered-direct hovered', 'hover-direct']);
     }
 
     // Connected incident arrows always animate when a component is hovered or pinned.
     for (const eId of cascadeEdgeIds) {
       if (!activeSegment?.sources?.includes(eId) && eId !== pinnedSourceId && eId !== hoveredChunkId) {
-        addChunk(eId, 'cascade', 'arrow-cascade');
+        drawEntries.push([eId, 'cascade', 'arrow-cascade']);
       }
     }
 
@@ -356,11 +517,12 @@ export function HighlightLayer({ pageNumber, pageWidth, pageHeight }) {
     if (!inClearSpotlight) {
       for (const cascId of cascadeChunkIds) {
         if (!activeSegment?.sources?.includes(cascId) && cascId !== pinnedSourceId && cascId !== hoveredChunkId && !cascadeEdgeIds.has(cascId)) {
-          addChunk(cascId, 'cascade', 'cascade');
+          drawEntries.push([cascId, 'cascade', 'cascade']);
         }
       }
     }
   }
+  queueDrawList(drawEntries);
 
   flushTagPills();
 
@@ -439,7 +601,7 @@ function dimMask(holes, w, h, { maskId = 'dim-mask', spotlight = false, force = 
                   d={pathD}
                   fill="none"
                   stroke="black"
-                  strokeWidth={18}
+                  strokeWidth={12}
                   strokeLinecap="round"
                   strokeLinejoin="round"
                 />

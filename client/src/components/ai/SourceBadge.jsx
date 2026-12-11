@@ -12,11 +12,29 @@ export function SourceBadge({ chunkId }) {
   const chunk = chunkMap.get(chunkId);
   const isRegion = chunk?.type === 'image_region';
 
+  const formatRegionLabel = (partName, maxLen = 26) => {
+    if (partName.length <= maxLen) return partName;
+    const arrowMatch = partName.match(/^(.*?)\s*(->|→)\s*(.+)$/);
+    if (!arrowMatch) return partName.slice(0, maxLen);
+    const src = arrowMatch[1].trim();
+    const dst = arrowMatch[3].trim();
+    const sep = ` ${arrowMatch[2]} `;
+    const budget = maxLen - sep.length;
+    if (budget <= 2) return partName.slice(0, maxLen);
+    const half = Math.floor(budget / 2);
+    let srcLen = Math.min(src.length, half);
+    const dstLen = Math.min(dst.length, budget - srcLen);
+    if (srcLen + dstLen < budget) {
+      srcLen = Math.min(src.length, budget - dstLen);
+    }
+    return `${src.slice(0, srcLen).trimEnd()}${sep}${dst.slice(0, dstLen).trimEnd()}`.slice(0, maxLen);
+  };
+
   let label = chunkId;
   if (chunk) {
     if (isRegion) {
       const partName = chunk.label || chunk.text.split(':')[0] || 'Part';
-      label = partName.slice(0, 26);
+      label = formatRegionLabel(partName);
     } else {
       label = `p.${chunk.page} #${chunk.chunkId.split('_')[2] || 0}`;
     }

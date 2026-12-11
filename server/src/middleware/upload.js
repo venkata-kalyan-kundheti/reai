@@ -24,9 +24,19 @@ export const uploadSingle = multer({
     const name = file.originalname.toLowerCase();
     const ok =
       file.mimetype === 'application/pdf' ||
+      file.mimetype === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+      file.mimetype === 'application/vnd.openxmlformats-officedocument.presentationml.presentation' ||
+      file.mimetype === 'application/msword' ||
+      file.mimetype === 'application/vnd.ms-powerpoint' ||
       /^image\/(png|jpe?g|webp|gif|heic|heif|avif|svg\+xml)$/.test(file.mimetype) ||
-      /\.(pdf|png|jpe?g|webp|gif|heic|heif|avif|svg)$/.test(name);
+      /\.(pdf|docx?|pptx?|png|jpe?g|webp|gif|heic|heif|avif|svg)$/.test(name);
     if (ok) return cb(null, true);
-    cb(new HttpError(415, 'UNSUPPORTED_TYPE', 'Please upload a PDF or an image (PNG, JPG, WebP, GIF).'));
+    cb(
+      new HttpError(
+        415,
+        'UNSUPPORTED_TYPE',
+        'Please upload a PDF, Office file (PPTX, DOCX), or an image (PNG, JPG, WebP, GIF).'
+      )
+    );
   },
 }).single('file');

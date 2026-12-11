@@ -4,7 +4,9 @@ import cors from 'cors';
 import cookieParser from 'cookie-parser';
 import { env, getLlmApiKeys, getVisionApiKeys } from './config/env.js';
 import { guestAuth } from './middleware/guestAuth.js';
+import { apiLimiter } from './middleware/rateLimit.js';
 import { notFound, errorHandler } from './middleware/errorHandler.js';
+import authRoutes from './routes/auth.routes.js';
 import documentsRoutes from './routes/documents.routes.js';
 import generationsRoutes from './routes/generations.routes.js';
 import { allSchedulerStats } from './services/llm/gemini/scheduler.js';
@@ -49,8 +51,10 @@ app.get('/api/health/llm', (req, res) => {
   });
 });
 
+app.use('/api', apiLimiter);
 app.use(guestAuth);
 
+app.use('/api/auth', authRoutes);
 app.use('/api/documents', documentsRoutes);
 app.use('/api/generations', generationsRoutes);
 

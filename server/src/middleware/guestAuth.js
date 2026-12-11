@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import { env } from '../config/env.js';
 
+const USER_COOKIE_RE = /^u_[a-f0-9]{24}$/i;
+
 export function guestAuth(req, res, next) {
   let id = req.signedCookies?.reai_guest;
   if (!id) {
@@ -13,7 +15,15 @@ export function guestAuth(req, res, next) {
       maxAge: env.GUEST_TTL_DAYS * 24 * 60 * 60 * 1000,
     });
   }
-  req.guestId = id;
+
+  const userCookie = req.signedCookies?.reai_user;
+  if (typeof userCookie === 'string' && USER_COOKIE_RE.test(userCookie)) {
+    req.userId = userCookie.slice(2);
+    req.guestId = userCookie;
+  } else {
+    req.userId = null;
+    req.guestId = id;
+  }
   next();
 }
 

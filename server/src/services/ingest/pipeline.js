@@ -1,8 +1,10 @@
+import fsPromises from 'node:fs/promises';
 import { Document } from '../../models/Document.js';
 import { Chunk } from '../../models/Chunk.js';
 import { HttpError } from '../../utils/httpError.js';
 import { logger } from '../../utils/logger.js';
-import { resolveStoragePath } from '../storage/index.js';
+import { resolveStoragePath, saveBuffer } from '../storage/index.js';
+import { convertToPdf } from './convertToPdf.js';
 import { extractText } from './extractText.js';
 import { buildLines, medianFontSize, buildChunksForPage } from './buildChunks.js';
 import { detectFurniture } from './detectFurniture.js';
@@ -17,6 +19,7 @@ import { normalizeRegions, regionToChunk } from '../vision/regions.js';
 import { refineAnalysis } from '../vision/refine.js';
 import { chunkId } from '../../utils/ids.js';
 import { mapLimit } from '../../utils/asyncLimit.js';
+import { indexDocumentEmbeddings } from '../llm/embeddings.js';
 
 const noText = () =>
   new HttpError(422, 'NO_TEXT_LAYER', 'This PDF has no selectable text. Scanned files are not supported yet.');
@@ -112,7 +115,22 @@ export async function runPipeline(documentId) {
     if (!doc) return;
 
     await Document.updateOne({ _id: doc._id }, { status: 'parsing' });
-    const pages = await extractText(resolveStoragePath(doc.storageKey));
+
+    let pdfPath = resolveStoragePath(doc.storageKey);
+    if (!pdfPath.toLowerCase().endsWith('.pdf')) {
+      const converted = await convertToPdf(pdfPath);
+      try {
+        const pdfBytes = await fsPromises.readFile(converted.pdfPath);
+        const convertedKey = await saveBuffer(pdfBytes, doc._id, 'converted.pdf');
+        await Document.updateOne({ _id: doc._id }, { storageKey: convertedKey, mimeType: 'application/pdf' });
+        doc.storageKey = convertedKey;
+        pdfPath = resolveStoragePath(convertedKey);
+      } finally {
+        await converted.cleanup();
+      }
+    }
+
+    const pages = await extractText(pdfPath);
     const pagesLines = pages.map((p) => ({ number: p.number, page: p, lines: buildLines(p) }));
     const allLines = pagesLines.flatMap((pl) => pl.lines);
     const rawChars = allLines.reduce((s, l) => s + l.chars, 0);
@@ -137,6 +155,9 @@ export async function runPipeline(documentId) {
           regionCount: ocr.regionCount,
         }
       );
+      setImmediate(() => {
+        indexDocumentEmbeddings(doc._id).catch(() => {});
+      });
       return;
     }
 
@@ -178,6 +199,9 @@ export async function runPipeline(documentId) {
     await runVisionPass(doc._id);
 
     await Document.updateOne({ _id: doc._id }, { status: 'ready' });
+    setImmediate(() => {
+      indexDocumentEmbeddings(doc._id).catch(() => {});
+    });
   } catch (err) {
     const known = err instanceof HttpError;
     logger.error({ err, documentId: String(documentId) }, 'ingestion failed');

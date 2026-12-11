@@ -107,6 +107,22 @@ function generateCandidates(anchor, pillW, pillH, pageWidth, pageHeight) {
   return out;
 }
 
+const normLabel = (s) => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
+
+function isDuplicateLabelPill(a, b, pageWidth) {
+  const la = normLabel(a.label);
+  const lb = normLabel(b.label);
+  if (!la || la !== lb) return false;
+  if (overlapArea(a.anchorRect, b.anchorRect, 8) > 0) return true;
+  return rectGapDistance(a.anchorRect, b.anchorRect) <= Math.max(180, pageWidth * 0.38);
+}
+
+function pickPreferredPill(a, b) {
+  const aPrio = (a.priority || 0) + (a.isEdge ? 0 : 0.6) + (a.icon && a.icon !== 'pin' ? 0.3 : 0);
+  const bPrio = (b.priority || 0) + (b.isEdge ? 0 : 0.6) + (b.icon && b.icon !== 'pin' ? 0.3 : 0);
+  return bPrio > aPrio ? b : a;
+}
+
 /**
  * Place floating `.region-tag-pill` elements around their target regions so they never overlap
  * one another and stay clear of all highlighted boxes (`obstacles`). Adds a subtle SVG leader
@@ -115,7 +131,7 @@ function generateCandidates(anchor, pillW, pillH, pageWidth, pageHeight) {
 export function layoutTagPills({ requests = [], obstacles = [], pageWidth = 0, pageHeight = 0 }) {
   if (!requests.length || !pageWidth || !pageHeight) return [];
 
-  // Deduplicate by chunkId, keeping highest priority request.
+  // Deduplicate by chunkId first, keeping highest priority request.
   const dedupedMap = new Map();
   for (const req of requests) {
     const prev = dedupedMap.get(req.chunkId);
@@ -124,8 +140,16 @@ export function layoutTagPills({ requests = [], obstacles = [], pageWidth = 0, p
     }
   }
 
+  // Collapse duplicate detections with identical label and nearby anchors into one pill.
+  const uniqueLabelPills = [];
+  for (const req of dedupedMap.values()) {
+    const dupIdx = uniqueLabelPills.findIndex((existing) => isDuplicateLabelPill(existing, req, pageWidth));
+    if (dupIdx < 0) uniqueLabelPills.push(req);
+    else uniqueLabelPills[dupIdx] = pickPreferredPill(uniqueLabelPills[dupIdx], req);
+  }
+
   // Place primary highlighted boxes before arrow pills, top-to-bottom then left-to-right.
-  const ordered = [...dedupedMap.values()].sort(
+  const ordered = uniqueLabelPills.sort(
     (a, b) =>
       (b.priority || 0) - (a.priority || 0) ||
       a.anchorRect.top - b.anchorRect.top ||

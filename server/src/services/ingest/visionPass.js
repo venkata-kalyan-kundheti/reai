@@ -2,7 +2,7 @@ import { Document } from '../../models/Document.js';
 import { Chunk } from '../../models/Chunk.js';
 import { resolveStoragePath } from '../storage/index.js';
 import { getVisionProvider } from '../vision/index.js';
-import { normalizeRegions, regionToChunk, snapRegionsToText } from '../vision/regions.js';
+import { normalizeRegions, regionToChunk, snapRegionsToText, clipContainersFromBodyText } from '../vision/regions.js';
 import { classifyError } from '../llm/errors.js';
 import { loadCanvas, openForRender, findFigurePages, renderPageJpeg, renderPageClipJpeg } from './figures.js';
 import { planComplexCrops, mapRectFromTile, mergeStageWithCrops, mergeTileResults } from './imageTiles.js';
@@ -195,6 +195,7 @@ export async function runVisionPass(documentId) {
         if (arrowEnriched !== regions) {
           regions = normalizeRegions(arrowEnriched, fp.page);
         }
+        regions = clipContainersFromBodyText(regions, pageChunks);
         const lastOrder = textChunks.filter((c) => c.page <= fp.page).reduce((m, c) => Math.max(m, c.order), -1);
         regions.forEach((r, i) => {
           // placed right after the page's text chunks, in flow order (fractions keep text order intact)

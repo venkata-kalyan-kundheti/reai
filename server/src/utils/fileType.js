@@ -1,3 +1,6 @@
+import fsPromises from 'node:fs/promises';
+import path from 'node:path';
+
 /**
  * Identify an upload by its first bytes (never trust the extension or the browser's MIME type).
  * Also reads image width/height straight from the header, so a "decompression bomb"
@@ -11,6 +14,23 @@ export function detectFileType(buf) {
   if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'jpeg';
   if (buf.subarray(0, 4).toString('latin1') === 'RIFF' && buf.subarray(8, 12).toString('latin1') === 'WEBP') return 'webp';
   if (['GIF87a', 'GIF89a'].includes(buf.subarray(0, 6).toString('latin1'))) return 'gif';
+  // Office Open XML (ZIP container: DOCX, PPTX, XLSX)
+  if (buf[0] === 0x50 && buf[1] === 0x4b && (buf[2] === 0x03 || buf[2] === 0x05) && (buf[3] === 0x04 || buf[3] === 0x06)) {
+    return 'zip';
+  }
+  // Legacy binary Office OLE2 Compound Document (.doc, .ppt)
+  if (
+    buf[0] === 0xd0 &&
+    buf[1] === 0xcf &&
+    buf[2] === 0x11 &&
+    buf[3] === 0xe0 &&
+    buf[4] === 0xa1 &&
+    buf[5] === 0xb1 &&
+    buf[6] === 0x1a &&
+    buf[7] === 0xe1
+  ) {
+    return 'ole2';
+  }
   // formats we recognise only to give a helpful error
   if (buf.subarray(4, 8).toString('latin1') === 'ftyp') {
     const brand = buf.subarray(8, 12).toString('latin1');
@@ -22,12 +42,56 @@ export function detectFileType(buf) {
   return null;
 }
 
+/**
+ * Distinguish DOCX vs PPTX inside an uploaded ZIP/OLE2 Office container by reading
+ * internal OOXML entry names in the ZIP headers/central directory (never trusting extension alone).
+ */
+export async function detectContainerFileType(filePath, headBuf, originalName = '') {
+  const base = detectFileType(headBuf);
+  if (base !== 'zip' && base !== 'ole2') return base;
+
+  if (base === 'zip') {
+    const stat = await fsPromises.stat(filePath);
+    const tailLen = Math.min(stat.size, 256 * 1024);
+    const tailBuf = Buffer.alloc(tailLen);
+    const fh = await fsPromises.open(filePath, 'r');
+    try {
+      await fh.read(tailBuf, 0, tailLen, Math.max(0, stat.size - tailLen));
+    } finally {
+      await fh.close();
+    }
+    const scan = Buffer.concat([headBuf || Buffer.alloc(0), tailBuf]).toString('latin1');
+    if (scan.includes('word/document.xml') || scan.includes('word/')) return 'docx';
+    if (scan.includes('ppt/presentation.xml') || scan.includes('ppt/slides/')) return 'pptx';
+    if (scan.includes('xl/workbook.xml') || scan.includes('xl/')) return 'xlsx';
+    return null;
+  }
+
+  // OLE2 binary format: check internal stream markers + extension hint
+  const ext = path.extname(String(originalName || '')).toLowerCase();
+  const stat = await fsPromises.stat(filePath);
+  const readLen = Math.min(stat.size, 256 * 1024);
+  const sample = Buffer.alloc(readLen);
+  const fh = await fsPromises.open(filePath, 'r');
+  try {
+    await fh.read(sample, 0, readLen, 0);
+  } finally {
+    await fh.close();
+  }
+  const utf16 = sample.toString('utf16le');
+  if (utf16.includes('WordDocument') || ext === '.doc') return 'doc';
+  if (utf16.includes('PowerPoint Document') || ext === '.ppt') return 'ppt';
+  return null;
+}
+
 export const IMAGE_TYPES = new Set(['png', 'jpeg', 'webp', 'gif']);
+export const OFFICE_TYPES = new Set(['docx', 'pptx', 'doc', 'ppt']);
 
 export const UNSUPPORTED_HELP = {
   heic: 'HEIC photos are not supported. Export or screenshot it as JPG or PNG and upload that.',
   avif: 'AVIF images are not supported. Please upload a PNG, JPG or WebP.',
   svg: 'SVG files are not supported. Export it as PNG or PDF and upload that.',
+  xlsx: 'Excel spreadsheets (.xlsx) are not supported yet. Export it as PDF and upload that.',
 };
 
 /** @returns {{ width: number, height: number } | null} */

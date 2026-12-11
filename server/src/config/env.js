@@ -63,6 +63,11 @@ const envSchema = z.object({
   ARROW_MODEL: z.preprocess(emptyToUndef, z.string().optional()),
 
   SOFFICE_PATH: str('soffice'),
+  EMBEDDING_MODEL: str('text-embedding-004'),
+  LLM_VERIFY_CITATIONS: z.preprocess(
+    (v) => (v === undefined || v === '' ? true : !['0', 'false', 'off'].includes(String(v).toLowerCase())),
+    z.boolean()
+  ),
 }).refine(
   (data) => {
     if ((data.LLM_PROVIDER === 'anthropic' || data.LLM_PROVIDER === 'gemini') && !splitKeyList(data.LLM_API_KEY, data.LLM_API_KEYS).length) return false;

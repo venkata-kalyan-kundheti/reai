@@ -41,6 +41,8 @@ const chunkSchema = new mongoose.Schema(
     regionPolygon: [{ x: { type: Number }, y: { type: Number }, _id: false }],
     regionPathType: { type: String, enum: ['rect', 'polygon', 'polyline'], default: 'rect' },
     regionShapeType: { type: String },
+    // Dense semantic embedding for hybrid retrieval (excluded from default client queries)
+    embedding: { type: [Number], select: false },
   },
   { timestamps: false }
 );

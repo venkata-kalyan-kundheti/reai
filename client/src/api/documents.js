@@ -9,6 +9,10 @@ export async function uploadDocument(file) {
   });
 }
 
+export async function fetchDocuments() {
+  return request('/api/documents');
+}
+
 export async function fetchDocument(documentId) {
   return request(`/api/documents/${documentId}`);
 }

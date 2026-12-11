@@ -185,7 +185,7 @@ export function AiPanel({
 }) {
   const { segments, followups, streamState, document: doc } = useDocStore();
   const { level, goal, activeAiTab, setActiveAiTab, setActiveSegmentId, setSelectionBox, clearHover } = useViewStore();
-  const { scrollToSegment } = useScrollSync();
+  const { scrollToSegment, scrollToRect } = useScrollSync();
   const queriesScrollRef = useRef(null);
   const simplifyScrollRef = useRef(null);
   const popoverWrapRef = useRef(null);
@@ -242,8 +242,7 @@ export function AiPanel({
   const handleShowSelectionBox = (selectionRect) => {
     if (!selectionRect?.rect) return;
     setSelectionBox(selectionRect);
-    const pageEl = document.getElementById(`pdf-page-${selectionRect.page || 1}`);
-    pageEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    scrollToRect(selectionRect.page || 1, selectionRect.rect);
   };
 
   return (

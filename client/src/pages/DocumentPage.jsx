@@ -11,6 +11,7 @@ import { PaneHeader } from '../components/layout/PaneHeader.jsx';
 import { Toolbar } from '../components/layout/Toolbar.jsx';
 import { PdfViewer } from '../components/pdf/PdfViewer.jsx';
 import { ImageViewer } from '../components/pdf/ImageViewer.jsx';
+import { DocumentNavigator } from '../components/pdf/DocumentNavigator.jsx';
 import { AiPanel } from '../components/ai/AiPanel.jsx';
 import { ErrorBanner } from '../components/common/ErrorBanner.jsx';
 import { Spinner } from '../components/common/Spinner.jsx';
@@ -289,14 +290,15 @@ export function DocumentPage() {
   );
 
   const pdfPanel = (
-    <>
+    <div style={{ position: 'relative', display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
       {pdfHeader}
+      <DocumentNavigator />
       {doc?.kind === 'image' ? (
         <ImageViewer onAskContext={handleAskContext} />
       ) : (
         <PdfViewer onAskContext={handleAskContext} />
       )}
-    </>
+    </div>
   );
 
   const aiPanel = (

@@ -4,6 +4,7 @@ import path from 'node:path';
 import mongoose from 'mongoose';
 import { Document } from '../models/Document.js';
 import { Chunk } from '../models/Chunk.js';
+import { Generation } from '../models/Generation.js';
 import { HttpError } from '../utils/httpError.js';
 import { sha256File } from '../utils/hash.js';
 import { env } from '../config/env.js';
@@ -11,7 +12,58 @@ import { saveUpload, resolveStoragePath, deleteDocumentFiles, deleteDocumentCasc
 import { runPipeline } from '../services/ingest/pipeline.js';
 import { runImagePipeline } from '../services/ingest/imagePipeline.js';
 import { validateImageHeader } from '../services/ingest/imagePrep.js';
-import { detectFileType, IMAGE_TYPES, UNSUPPORTED_HELP } from '../utils/fileType.js';
+import { detectContainerFileType, IMAGE_TYPES, OFFICE_TYPES, UNSUPPORTED_HELP } from '../utils/fileType.js';
+
+export async function listDocuments(req, res) {
+  const docs = await Document.find({
+    ownerGuestId: req.guestId,
+    expiresAt: { $gt: new Date() },
+  })
+    .sort({ updatedAt: -1 })
+    .limit(50)
+    .select('_id originalName kind sourceFormat mimeType sizeBytes status pageCount totalChars regionCount visionStatus errorCode errorMessage createdAt updatedAt expiresAt')
+    .lean();
+
+  const docIds = docs.map((d) => d._id);
+  const genMap = new Map();
+  if (docIds.length) {
+    const gens = await Generation.find({
+      documentId: { $in: docIds },
+      ownerGuestId: req.guestId,
+    })
+      .sort({ updatedAt: -1 })
+      .select('documentId level goal status segments updatedAt')
+      .lean();
+    for (const g of gens) {
+      const k = String(g.documentId);
+      if (!genMap.has(k)) {
+        genMap.set(k, {
+          count: 1,
+          latest: {
+            level: g.level,
+            goal: g.goal,
+            status: g.status,
+            segmentCount: g.segments?.length || 0,
+            updatedAt: g.updatedAt,
+          },
+        });
+      } else {
+        genMap.get(k).count++;
+      }
+    }
+  }
+
+  const documents = docs.map((d) => {
+    const meta = genMap.get(String(d._id));
+    return {
+      ...d,
+      generationCount: meta?.count || 0,
+      latestGeneration: meta?.latest || null,
+    };
+  });
+
+  res.json({ documents });
+}
 
 export async function createDocument(req, res) {
   if (!req.file) {
@@ -27,15 +79,16 @@ export async function createDocument(req, res) {
     const head = Buffer.alloc(4096);
     const { bytesRead } = await handle.read(head, 0, head.length, 0);
     await handle.close();
-    const fileType = detectFileType(head.subarray(0, bytesRead));
+    const fileType = await detectContainerFileType(tempPath, head.subarray(0, bytesRead), req.file.originalname);
 
     const isImage = IMAGE_TYPES.has(fileType);
-    if (fileType !== 'pdf' && !isImage) {
+    const isOffice = OFFICE_TYPES.has(fileType);
+    if (fileType !== 'pdf' && !isImage && !isOffice) {
       await fsPromises.unlink(tempPath).catch(() => {});
       throw new HttpError(
         415,
         UNSUPPORTED_HELP[fileType] ? 'UNSUPPORTED_IMAGE' : 'UNSUPPORTED_TYPE',
-        UNSUPPORTED_HELP[fileType] || 'This file is not a valid PDF or image (PNG, JPG, WebP, GIF).'
+        UNSUPPORTED_HELP[fileType] || 'This file is not a valid PDF, Office file (PPTX/DOCX), or image (PNG, JPG, WebP, GIF).'
       );
     }
 
@@ -63,14 +116,22 @@ export async function createDocument(req, res) {
       return res.status(200).json({ document: existing, reused: true });
     }
 
-    const expiresAt = new Date(Date.now() + env.GUEST_TTL_DAYS * 24 * 60 * 60 * 1000);
+    const ttlDays = req.userId ? 365 : env.GUEST_TTL_DAYS;
+    const expiresAt = new Date(Date.now() + ttlDays * 24 * 60 * 60 * 1000);
     const originalName = path.basename(req.file.originalname).slice(0, 200);
+
+    const initialMime = isImage
+      ? `image/${fileType === 'jpeg' ? 'jpeg' : fileType}`
+      : isOffice
+      ? req.file.mimetype || 'application/octet-stream'
+      : 'application/pdf';
 
     newDoc = await Document.create({
       ownerGuestId: req.guestId,
       originalName,
       kind: isImage ? 'image' : 'pdf',
-      mimeType: isImage ? `image/${fileType === 'jpeg' ? 'jpeg' : fileType}` : 'application/pdf',
+      sourceFormat: fileType,
+      mimeType: initialMime,
       sizeBytes: req.file.size,
       storageKey: 'pending',
       fileHash,
@@ -78,7 +139,8 @@ export async function createDocument(req, res) {
       expiresAt,
     });
 
-    const storageKey = await saveUpload(tempPath, newDoc._id, isImage ? `original.${imageInfo.type}` : 'original.pdf');
+    const storedName = isImage ? `original.${imageInfo.type}` : isOffice ? `original.${fileType}` : 'original.pdf';
+    const storageKey = await saveUpload(tempPath, newDoc._id, storedName);
     newDoc.storageKey = storageKey;
     await newDoc.save();
 
@@ -141,7 +203,7 @@ export async function getFile(req, res) {
     throw new HttpError(404, 'DOCUMENT_NOT_FOUND', 'Document not found');
   }
 
-  if (document.ownerGuestId !== req.guestId && document.status !== 'ready') {
+  if (document.ownerGuestId !== req.guestId) {
     throw new HttpError(403, 'FORBIDDEN', 'Access denied to this document');
   }
 

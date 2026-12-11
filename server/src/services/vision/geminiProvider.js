@@ -65,12 +65,15 @@ const PART_RULES = `For every meaningful part of every figure/diagram/table retu
 CRITICAL DETECTION RULES:
 1. DETECT EVERY COMPONENT & SUBREGION: Do not stop at outer swimlanes, phases, or stages. Detect the outer container/stage/diagram (with is_complex=true if dense) AND ALSO detect EVERY individual box, decision diamond, pill, database cylinder, icon, sub-unit, multiplexer (MUX), register, ALU, and control unit INSIDE it!
 2. DETECT EVERY FLOW & EDGE: Detect connecting arrows, data paths, decision branches ("Yes"/"No"), feedback loops, forwarding paths, and labeled control signals as "edge" / "bus" / "control_signal" with shape_type="arrow".
-3. PRECISE BOUNDING:
+3. PRECISE BOUNDING & WHOLE COMPONENTS:
    - Each box_2d must tightly frame the VISIBLE DRAWN BORDER of the component, not the whitespace around it.
+   - NEVER SPLIT MULTI-PART COMPONENTS: When a single component combines an icon + label, colored header + white body, or shape + attached title/caption below it (with no separate arrow connecting them), output ONE unified box_2d enclosing the ENTIRE component from top of icon/header to bottom of label/body. Never emit just the icon or just the header bar separately.
    - For diamonds, ovals, hexagons, triangles/wedges, and ALU shapes: tightly enclose the full drawn outline from tip to tip.
    - For arrows/wires: frame the ENTIRE arrow path from tail to arrowhead (including bend points and edge label).
    - When two components share a border, stop each box at the shared line without spilling into the neighbor.
-Return up to 120 regions so no component or arrow is omitted.`;
+4. AVOID IMPROPER OR REDUNDANT COMPONENTS:
+   - Do NOT emit blank whitespace patches, decorative dividers/dots, tiny stray symbols, duplicate overlapping boxes for the same component, or sub-labels already captured as a box's label unless they sit on separate wires/signals.
+Return up to 120 regions so no real component or arrow is omitted.`;
 
 const IMAGE_SYSTEM = `You are analyzing an image document: a screenshot, slide, technical diagram, CPU/hardware architecture, flowchart, workflow, circuit, table, or chart.
 Identify what the overall image is and extract all its components with high accuracy.
@@ -291,6 +294,7 @@ const ARROW_SCHEMA = {
         properties: {
           index: { type: 'INTEGER' },
           shape_type: { type: 'STRING' },
+          box_2d: { type: 'ARRAY', items: { type: 'INTEGER' } },
         },
         required: ['index', 'shape_type'],
       },
@@ -303,18 +307,19 @@ const ARROW_SYSTEM = `You are a diagram connectivity and arrow-tracing specialis
 Numbered yellow badges [0], [1], [2], ... have been placed on every detected component box.
 
 YOUR JOB:
-1. TRACE EVERY ARROW / CONNECTOR: Find every visible arrow, line, data bus, branch ("Yes"/"No"/error path), or feedback loop connecting the numbered components. Even unlabeled arrows MUST be captured!
+1. TRACE EVERY VISIBLE ARROW / CONNECTOR: Find every visible arrow, line, data bus, branch ("Yes"/"No"/error path), or feedback loop connecting the numbered components. Even unlabeled arrows MUST be captured, ONLY if a real drawn line/arrow connects them — NEVER invent or extrapolate arrows across empty space!
 2. IDENTIFY DIRECTION ACCURATELY:
    - from_id: integer index of the component where the arrow TAIL originates (-1 if external).
    - to_id: integer index of the component where the ARROWHEAD points (-1 if external).
    - bidirectional: true only if arrowheads exist on BOTH ends.
-3. TRACE EXACT PATH WAYPOINTS (path_points):
-   - Return ordered [y, x] integer coordinates (0-1000 grid) tracing the arrow shaft from the border of from_id through any 90-degree elbow bends or curves directly to the arrowhead tip touching to_id.
-   - Use 2 points for straight arrows, 3-6 points for orthogonal L/Z/U-bends or curved feedback loops.
-4. VERIFY COMPONENT HIGHLIGHT SHAPES (node_corrections):
-   - Look at the drawn shape under each numbered badge. If any component is a diamond (decision), oval/circle (start/end), hexagon, parallelogram, cylinder (DB), trapezoid, or triangle, report its exact shape_type so highlighting draws the true shape instead of a plain rectangle.
+3. TRACE EXACT PATH WAYPOINTS AROUND BOXES (path_points):
+   - Return ordered [y, x] integer coordinates (0-1000 grid) strictly following the drawn ink of the arrow shaft from the border of from_id around every intermediate component through all 90-degree elbow bends or curves directly to the arrowhead tip touching to_id.
+   - NEVER draw a straight 2-point diagonal shortcut across unrelated boxes when the arrow physically bends around them! Use 2 points ONLY for genuinely straight unobstructed arrows; use 3-8 points along every elbow/bend for L/Z/U-paths and curved feedback loops.
+4. VERIFY COMPONENT HIGHLIGHT SHAPES & COMPLETE BOUNDS (node_corrections):
+   - Look under each numbered badge. If any component is a diamond, oval/circle, hexagon, parallelogram, cylinder, trapezoid, or triangle, report its exact shape_type.
+   - If any node's dashed cyan outline visually clips off part of a multi-part card (such as its icon, title banner, or bottom caption), ALSO return corrected full [ymin, xmin, ymax, xmax] in box_2d.
 
-Rules: Be exhaustive with edges (do not drop short arrows or cross-lane feedback arrows). Cite exact component index numbers visible on the badges.`;
+Rules: Be exhaustive with real visible edges, zero hallucinations, never cut across intermediate components, and cite exact component index numbers visible on the badges.`;
 
 /**
  * Dedicated pass (using ARROW_API_KEY when configured) that reads an annotated diagram and returns

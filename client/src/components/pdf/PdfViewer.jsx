@@ -246,10 +246,10 @@ export function PdfViewer({ onAskContext }) {
 
         {pdfError && (
           <div style={{ padding: '40px', textAlign: 'center', maxWidth: '400px', margin: 'auto' }}>
-            <div style={{ marginBottom: '10px', color: '#ef4444', display: 'flex', justifyContent: 'center' }}>
+            <div style={{ marginBottom: '10px', color: '#f87171', display: 'flex', justifyContent: 'center' }}>
               <AlertTriangleIcon size={28} />
             </div>
-            <div style={{ color: '#ef4444', fontWeight: 600, marginBottom: '8px' }}>
+            <div style={{ color: '#f87171', fontWeight: 600, marginBottom: '8px' }}>
               Unable to preview PDF
             </div>
             <div style={{ color: 'var(--text-muted)', fontSize: '0.85rem', marginBottom: '16px' }}>

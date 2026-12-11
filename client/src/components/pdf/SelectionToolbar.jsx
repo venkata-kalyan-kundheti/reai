@@ -17,16 +17,6 @@ export function SelectionToolbar({ position, text, hasMatchingSegment, onJumpToS
         top: `${position.y}px`,
         transform: 'translate(-50%, -115%)',
         zIndex: 100,
-        backgroundColor: 'rgba(42, 42, 42, 0.96)',
-        backdropFilter: 'blur(12px)',
-        border: '1px solid rgba(255, 255, 255, 0.16)',
-        boxShadow: '0 12px 32px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.08)',
-        borderRadius: '9999px',
-        padding: '5px 8px',
-        display: 'flex',
-        alignItems: 'center',
-        gap: '6px',
-        fontSize: '0.8rem',
       }}
     >
       {hasMatchingSegment && (

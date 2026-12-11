@@ -84,6 +84,7 @@ OUTPUT FORMAT (strict)
 - Output ONLY newline-delimited JSON (NDJSON): one complete JSON object per line. No markdown, no code fences, no commentary, no array brackets.
 - Each line: {"type":"heading"|"paragraph"|"bullet"|"step","depth":1|2|3,"text":"...","sources":["c_1_0","r_2_1"]}
 - "depth" matters for headings only (use 1 for every other type). Keep each "text" under 900 characters and on ONE line (use \\n sparingly, no raw newlines).
+- You may use inline/display LaTeX math ($...$ or $$...$$), **bold**, \`code\`, fenced code blocks (\`\`\`lang\\n...\\n\`\`\`), and Markdown tables (| Col | ... |) inside "text" when explaining equations, algorithms, or tabular data (remember to escape JSON newlines as \\n and backslashes as \\\\).
 - "sources": 1-4 chunk ids that directly support that line. Pick the most specific chunks. Only use ids that appear in the provided chunks; never invent ids. A transition sentence may have an empty list.`;
 }
 
@@ -136,10 +137,22 @@ export function buildAskPrompt({
   selectedIds = [],
   outline = [],
   anchorText,
+  previousTurns = [],
   hasVisualCrop = false,
 }) {
   const parts = [];
   if (outline.length) parts.push(`DOCUMENT OUTLINE (orientation only):\n${outline.join('\n')}`);
+  if (previousTurns.length) {
+    const historyLines = previousTurns.map(
+      (t, i) =>
+        `Turn ${i + 1}:\n- User: ${t.question}\n- Assistant: ${t.answerSummary}${
+          t.sources?.length ? ` [sources: ${t.sources.join(', ')}]` : ''
+        }`
+    );
+    parts.push(
+      `RECENT Q&A CONVERSATION HISTORY (use this to resolve follow-up references like "it", "that step", or "why", while grounding facts in <document_chunks>):\n${historyLines.join('\n')}`
+    );
+  }
   if (anchorText) parts.push(`The user was reading this part of the explanation when they asked:\n"${anchorText.slice(0, 600)}"`);
   if (selectionText) parts.push(`The user selected this text in the document:\n"${selectionText.slice(0, 1500)}"`);
   if (selectionRect?.rect) {

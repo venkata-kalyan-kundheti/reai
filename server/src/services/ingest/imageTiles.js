@@ -169,16 +169,50 @@ function similarText(a, b) {
 }
 
 function isDuplicate(a, b, textKey) {
-  if (textKey === 'label' && roleGroup(a) !== roleGroup(b)) return false;
+  const ga = roleGroup(a);
+  const gb = roleGroup(b);
   const na = norm(a[textKey]);
   const nb = norm(b[textKey]);
   const overlap = iou(a.rect, b.rect);
+  const areaA = (a.rect?.w || 0) * (a.rect?.h || 0);
+  const areaB = (b.rect?.w || 0) * (b.rect?.h || 0);
+  const areaRatio = Math.max(areaA, areaB) / Math.max(1e-6, Math.min(areaA, areaB));
+
+  if (textKey === 'label' && (ga === 'edge') !== (gb === 'edge')) return false;
+  if (textKey === 'label' && ga !== gb) {
+    // Allow cross-role deduplication (e.g. Stage 1 "stage" vs Stage 2 "node"/"label") when boxes overlap on the same element.
+    if (na && na === nb) {
+      return (overlap > 0.4 && areaRatio < 2.2) || overlap > 0.72;
+    }
+    return (overlap > 0.72 && areaRatio < 1.5 && similarText(na, nb)) || (overlap > 0.82 && areaRatio < 1.8 && similarText(na, nb));
+  }
   if (na === nb) {
     if (overlap > 0.35) return true;
+    if (textKey === 'label' && ga === 'container' && gb === 'container' && na) {
+      if (containment(a.rect, b.rect) >= 0.75 || containment(b.rect, a.rect) >= 0.75) return true;
+    }
     const ca = centre(a.rect);
     const cb = centre(b.rect);
     // Only merge identical labels when practically co-located; never merge adjacent identical nodes ("MUX", "Check").
     return Math.hypot(ca.x - cb.x, ca.y - cb.y) < 0.015 && (overlap > 0.1 || Math.abs(a.rect.w - b.rect.w) < 0.02);
+  }
+  if (textKey === 'text') {
+    const cyA = (a.rect?.y || 0) + (a.rect?.h || 0) / 2;
+    const cyB = (b.rect?.y || 0) + (b.rect?.h || 0) / 2;
+    // Merge clipped tile/crop text fragments that sit on the same row inside the full line.
+    if (Math.abs(cyA - cyB) <= 0.015 && (containment(a.rect, b.rect) >= 0.85 || containment(b.rect, a.rect) >= 0.85) && similarText(na, nb)) {
+      return true;
+    }
+  }
+  if (textKey === 'label' && ga === 'container' && gb === 'container') {
+    if ((containment(a.rect, b.rect) >= 0.72 || containment(b.rect, a.rect) >= 0.72) && similarText(na, nb)) {
+      return true;
+    }
+  }
+  if (textKey === 'label' && ga === 'node' && gb === 'node') {
+    if ((containment(a.rect, b.rect) >= 0.85 || containment(b.rect, a.rect) >= 0.85) && similarText(na, nb)) return true;
+    if (overlap > 0.55 && similarText(na, nb) && areaRatio < 2.0) return true;
+    if (overlap > 0.68 && areaRatio < 1.8) return true;
   }
   return overlap > 0.78 && similarText(na, nb);
 }
@@ -188,6 +222,29 @@ function isBetterItem(candidate, existing, textKey) {
   if (candidate.clippedFromEdge && !existing.clippedFromEdge) return false;
   if (existing.confidence === 'low' && candidate.confidence !== 'low') return true;
   if (candidate.confidence === 'low' && existing.confidence !== 'low') return false;
+  if (textKey === 'label' && roleGroup(candidate) === 'container' && roleGroup(existing) === 'container' && similarText(norm(candidate[textKey]), norm(existing[textKey]))) {
+    const areaC = (candidate.rect?.w || 0) * (candidate.rect?.h || 0);
+    const areaE = (existing.rect?.w || 0) * (existing.rect?.h || 0);
+    if (areaE > areaC * 1.25 && containment(candidate.rect, existing.rect) >= 0.72) return false;
+    if (areaC > areaE * 1.25 && containment(existing.rect, candidate.rect) >= 0.72) return true;
+  }
+  if (textKey === 'label' && roleGroup(candidate) === 'node' && roleGroup(existing) === 'node') {
+    const areaC = (candidate.rect?.w || 0) * (candidate.rect?.h || 0);
+    const areaE = (existing.rect?.w || 0) * (existing.rect?.h || 0);
+    // Do not let a partial zoomed-crop sub-piece shrink an unclipped Stage 1 full-component box
+    if (areaE > areaC * 1.35 && containment(candidate.rect, existing.rect) >= 0.78 && similarText(norm(candidate[textKey]), norm(existing[textKey]))) {
+      return false;
+    }
+    if (areaC > areaE * 1.35 && containment(existing.rect, candidate.rect) >= 0.78 && similarText(norm(candidate[textKey]), norm(existing[textKey]))) {
+      return true;
+    }
+  }
+  if (textKey === 'text' && (containment(candidate.rect, existing.rect) >= 0.85 || containment(existing.rect, candidate.rect) >= 0.85)) {
+    const areaC = (candidate.rect?.w || 0) * (candidate.rect?.h || 0);
+    const areaE = (existing.rect?.w || 0) * (existing.rect?.h || 0);
+    if (areaE > areaC * 1.25 && norm(existing[textKey]).length >= norm(candidate[textKey]).length) return false;
+    if (areaC > areaE * 1.25 && norm(candidate[textKey]).length >= norm(existing[textKey]).length) return true;
+  }
   if (candidate.fromZoomedCrop && !existing.fromZoomedCrop) return true;
   if (existing.fromZoomedCrop && !candidate.fromZoomedCrop) return false;
   const candScore = (candidate.next?.length || 0) * 15 + (candidate.description ? norm(candidate.description).length : norm(candidate[textKey]).length);
@@ -214,15 +271,44 @@ export function mergeTileResults(results) {
   return { textBlocks, regions };
 }
 
+/** Namespace per-tile/pass IDs (`id`, `tempId`, `parent_id`, matching `next` refs) so multi-tile merges never collide. */
+export function namespaceRegionIds(regions = [], prefix = '') {
+  if (!prefix || !regions.length) return regions;
+  const localIds = new Set();
+  for (const r of regions) {
+    if (r?.id) localIds.add(String(r.id).trim());
+    if (r?.tempId) localIds.add(String(r.tempId).trim());
+  }
+  return regions.map((r) => {
+    if (!r) return r;
+    const out = { ...r };
+    if (out.id) out.id = `${prefix}${String(out.id).trim()}`;
+    if (out.tempId) out.tempId = `${prefix}${String(out.tempId).trim()}`;
+    const pid = out.parent_id ?? out.parentId;
+    if (pid && localIds.has(String(pid).trim())) {
+      const nextPid = `${prefix}${String(pid).trim()}`;
+      if (out.parent_id !== undefined) out.parent_id = nextPid;
+      if (out.parentId !== undefined) out.parentId = nextPid;
+    }
+    if (Array.isArray(out.next) && out.next.length && localIds.size) {
+      out.next = out.next.map((ref) => {
+        const t = String(ref || '').trim();
+        return localIds.has(t) ? `${prefix}${t}` : ref;
+      });
+    }
+    return out;
+  });
+}
+
 /** Merge Stage 1 whole-image analysis with Stage 2 zoomed crop outputs (preferring zoomed crop detail inside cropped regions). */
 export function mergeStageWithCrops(first, cropResults) {
   const taggedFirst = {
     textBlocks: first.textBlocks || [],
-    regions: first.regions || [],
+    regions: namespaceRegionIds(first.regions || [], 's1_'),
   };
-  const taggedCrops = cropResults.map((res) => ({
+  const taggedCrops = cropResults.map((res, idx) => ({
     textBlocks: res.textBlocks || [],
-    regions: (res.regions || []).map((r) => ({ ...r, fromZoomedCrop: true })),
+    regions: namespaceRegionIds(res.regions || [], `s2_${idx}_`).map((r) => ({ ...r, fromZoomedCrop: true })),
   }));
   return mergeTileResults([taggedFirst, ...taggedCrops]);
 }

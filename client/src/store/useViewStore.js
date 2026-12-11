@@ -45,6 +45,9 @@ export const useViewStore = create((set, get) => ({
   level: 'medium',
   goal: 'understanding',
   activeAiTab: 'response', // 'response' | 'queries' | 'simplify'
+  isOutlineOpen: false,
+  isSearchOpen: false,
+  searchQuery: '',
   // diagram walkthrough: steps are segment ids, index points at the one being shown
   walkthrough: { playing: false, steps: [], index: 0 },
 
@@ -106,6 +109,11 @@ export const useViewStore = create((set, get) => ({
   setLevel: (level) => set({ level }),
   setGoal: (goal) => set({ goal }),
   setActiveAiTab: (activeAiTab) => set({ activeAiTab }),
+  toggleOutline: () => set((s) => ({ isOutlineOpen: !s.isOutlineOpen })),
+  setOutlineOpen: (isOutlineOpen) => set({ isOutlineOpen }),
+  toggleSearch: () => set((s) => ({ isSearchOpen: !s.isSearchOpen })),
+  setSearchOpen: (isSearchOpen) => set({ isSearchOpen }),
+  setSearchQuery: (searchQuery) => set({ searchQuery }),
 
   pushHistory: (item) =>
     set((state) => ({ historyStack: [...state.historyStack.slice(-10), item] })),
@@ -135,6 +143,9 @@ export const useViewStore = create((set, get) => ({
       selectionBox: null,
       isDrawingBox: false,
       activeAiTab: 'response',
+      isOutlineOpen: false,
+      isSearchOpen: false,
+      searchQuery: '',
       walkthrough: { playing: false, steps: [], index: 0 },
     });
   },

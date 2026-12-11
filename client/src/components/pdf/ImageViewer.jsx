@@ -89,7 +89,7 @@ export function ImageViewer({ onAskContext }) {
           </div>
         )}
         {error && (
-          <div style={{ padding: '40px', textAlign: 'center', color: '#ef4444' }}>
+          <div style={{ padding: '40px', textAlign: 'center', color: '#f87171' }}>
             <div style={{ fontWeight: 600, marginBottom: '8px' }}>Unable to show the image</div>
             <div style={{ color: 'var(--text-muted)', fontSize: '0.85rem', marginBottom: '16px' }}>{error}</div>
             <button className="btn btn-sm btn-primary" onClick={() => docData?._id && load(docData._id)}>

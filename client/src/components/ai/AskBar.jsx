@@ -96,7 +96,7 @@ export function AskBar({
             aria-label="Send question"
             title="Ask"
           >
-            {isLoading ? <Spinner size={16} color="#171717" /> : <ArrowUpIcon size={15} />}
+            {isLoading ? <Spinner size={16} color="var(--cta-text)" /> : <ArrowUpIcon size={15} />}
           </button>
         </form>
       </div>

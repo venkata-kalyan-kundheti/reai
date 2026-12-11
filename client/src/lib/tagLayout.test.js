@@ -73,4 +73,26 @@ describe('layoutTagPills', () => {
     expect(overlaps(placed[0], blockerBelow)).toBe(false);
     expect(placed[0].leader).toBeTruthy();
   });
+
+  it('collapses duplicate identical-label pills from node and edge detections into one numbered pill', () => {
+    const pillNode = { left: 260, top: 460, width: 220, height: 34 };
+    const edgeMid = { left: 310, top: 470, width: 12, height: 12 };
+    const otherNode = { left: 560, top: 340, width: 110, height: 70 };
+
+    const placed = layoutTagPills({
+      pageWidth: 900,
+      pageHeight: 600,
+      obstacles: [pillNode, edgeMid, otherNode],
+      requests: [
+        { chunkId: 'r_2_6', label: 'Monitor the position • Manage risk', icon: '#7', anchorRect: pillNode, isEdge: false, priority: 2 },
+        { chunkId: 'r_2_7', label: 'Monitor the position • Manage risk', icon: '#7', anchorRect: pillNode, isEdge: false, priority: 2 },
+        { chunkId: 'r_2_8', label: 'Monitor the position • Manage risk', icon: 'pin', anchorRect: edgeMid, isEdge: true, priority: 1.5 },
+        { chunkId: 'r_2_9', label: 'Trade executed', icon: '#6', anchorRect: otherNode, isEdge: false, priority: 2 },
+      ],
+    });
+
+    expect(placed.filter((p) => p.label.startsWith('Monitor'))).toHaveLength(1);
+    expect(placed.find((p) => p.label.startsWith('Monitor')).icon).toBe('#7');
+    expect(placed).toHaveLength(2);
+  });
 });

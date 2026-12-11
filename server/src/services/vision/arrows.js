@@ -7,16 +7,18 @@
  */
 
 import { loadCanvas } from '../ingest/figures.js';
-import { shapeTypeToPolygon } from './refine.js';
+import { shapeTypeToPolygon, refineArrowEdges } from './refine.js';
 import { boxToRect, iou } from './regions.js';
 
 const EDGE_ROLES = new Set(['edge', 'bus', 'control_signal']);
+const PASSIVE_ARROW_ROLES = new Set(['diagram', 'container', 'stage', 'table', 'legend', 'label']);
 const NON_RECT_SHAPES = new Set([
   'diamond', 'circle', 'oval', 'ellipse', 'pill', 'hexagon', 'parallelogram', 'cylinder', 'trapezoid', 'triangle', 'irregular',
 ]);
 
 export function isEdgeItem(item) {
-  return EDGE_ROLES.has(item?.role) || item?.shapeType === 'arrow' || item?.shape_type === 'arrow';
+  const st = item?.shapeType || item?.shape_type;
+  return (EDGE_ROLES.has(item?.role) || st === 'arrow') && st !== 'label';
 }
 
 /**
@@ -50,28 +52,33 @@ export async function buildAnnotatedArrowImage(imageBuffer, nodes, { maxSide = 2
 
     // Thin dashed outline around each detected component
     g.save();
-    g.strokeStyle = 'rgba(14, 165, 233, 0.72)';
-    g.lineWidth = 1.5;
+    g.strokeStyle = 'rgba(14, 165, 233, 0.55)';
+    g.lineWidth = 1.25;
     g.setLineDash([4, 3]);
     g.strokeRect(x, y, w, h);
     g.restore();
 
-    // Small numbered badge near top-left corner of the node
+    // Compact numbered badge: place inside roomy components so incoming/outgoing arrows on box borders aren't covered
     const tag = `${idx}`;
     const metrics = g.measureText(tag);
     const padX = 4;
     const pillW = metrics.width + padX * 2;
-    const pillH = 16;
-    const px = Math.max(2, Math.min(W - pillW - 2, x));
-    const py = Math.max(2, y >= pillH + 2 ? y - pillH - 1 : y + 2);
+    const pillH = 15;
+    const fitsInside = w >= pillW + 8 && h >= pillH + 10;
+    const px = fitsInside
+      ? Math.max(2, Math.min(W - pillW - 2, x + 2))
+      : Math.max(2, Math.min(W - pillW - 2, x));
+    const py = fitsInside
+      ? Math.max(2, Math.min(H - pillH - 2, y + 2))
+      : Math.max(2, y >= pillH + 2 ? y - pillH - 1 : y + 2);
 
-    g.fillStyle = 'rgba(15, 23, 42, 0.88)';
+    g.fillStyle = 'rgba(15, 23, 42, 0.78)';
     g.fillRect(px, py, pillW, pillH);
     g.strokeStyle = '#38bdf8';
     g.lineWidth = 1;
     g.strokeRect(px, py, pillW, pillH);
     g.fillStyle = '#fde047';
-    g.fillText(tag, px + padX, py + 2);
+    g.fillText(tag, px + padX, py + 1.5);
   });
 
   const buf = canvas.toBuffer('image/png');
@@ -165,30 +172,164 @@ function parsePathPoints(rawPts) {
   return deduped.length >= 2 ? deduped : [];
 }
 
+function distPointToSegment(pt, a, b) {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq <= 1e-9) {
+    return { dist: Math.hypot(pt.x - a.x, pt.y - a.y), t: 0, proj: { x: a.x, y: a.y } };
+  }
+  const t = Math.max(0, Math.min(1, ((pt.x - a.x) * dx + (pt.y - a.y) * dy) / lenSq));
+  const proj = { x: a.x + t * dx, y: a.y + t * dy };
+  return { dist: Math.hypot(pt.x - proj.x, pt.y - proj.y), t, proj };
+}
+
+function closestOnPolyline(pt, poly) {
+  let best = { dist: Infinity, segIdx: 0, t: 0, proj: pt };
+  for (let i = 0; i < poly.length - 1; i++) {
+    const m = distPointToSegment(pt, poly[i], poly[i + 1]);
+    if (m.dist < best.dist) {
+      best = { ...m, segIdx: i };
+    }
+  }
+  return best;
+}
+
+function slicePolyline(poly, mStart, mEnd) {
+  const posA = mStart.segIdx + mStart.t;
+  const posB = mEnd.segIdx + mEnd.t;
+  const pts = [mStart.proj];
+  if (posA <= posB) {
+    for (let i = mStart.segIdx + 1; i <= mEnd.segIdx; i++) {
+      pts.push(poly[i]);
+    }
+  } else {
+    for (let i = mStart.segIdx; i >= mEnd.segIdx + 1; i--) {
+      pts.push(poly[i]);
+    }
+  }
+  pts.push(mEnd.proj);
+  const dedup = [];
+  for (const p of pts) {
+    const prev = dedup.at(-1);
+    if (!prev || Math.hypot(p.x - prev.x, p.y - prev.y) > 0.002) dedup.push(p);
+  }
+  return dedup;
+}
+
+function containmentRatio(inner, outer) {
+  if (!inner || !outer) return 0;
+  const ix = Math.max(0, Math.min(inner.x + inner.w, outer.x + outer.w) - Math.max(inner.x, outer.x));
+  const iy = Math.max(0, Math.min(inner.y + inner.h, outer.y + outer.h) - Math.max(inner.y, outer.y));
+  const a = inner.w * inner.h;
+  return a > 0 ? (ix * iy) / a : 0;
+}
+
+function isDiagonalTwoPointLine(poly) {
+  if (!Array.isArray(poly) || poly.length !== 2) return false;
+  return Math.abs(poly[1].x - poly[0].x) > 0.025 && Math.abs(poly[1].y - poly[0].y) > 0.025;
+}
+
+function pointCoveredByEdge(pt, ne, maxDist = 0.06) {
+  if (Array.isArray(ne.polygon) && ne.polygon.length >= 2) {
+    if (closestOnPolyline(pt, ne.polygon).dist <= maxDist) return true;
+  }
+  return distToRect(pt, ne.rect) <= maxDist * 0.5;
+}
+
+function isExistingEdgeCovered(oldEdge, arrowEdges) {
+  if (!oldEdge?.rect || !arrowEdges.length) return false;
+  const oc = centerOf(oldEdge.rect);
+
+  for (const ne of arrowEdges) {
+    if (!ne?.rect) continue;
+    if (iou(oldEdge.rect, ne.rect) > 0.45) return true;
+    const nc = centerOf(ne.rect);
+    if (Math.hypot(oc.x - nc.x, oc.y - nc.y) < 0.035) return true;
+
+    const contained = containmentRatio(ne.rect, oldEdge.rect) >= 0.7 || containmentRatio(oldEdge.rect, ne.rect) >= 0.7;
+    if (contained && Array.isArray(oldEdge.polygon) && oldEdge.polygon.length >= 2 && Array.isArray(ne.polygon) && ne.polygon.length >= 2) {
+      const m0 = closestOnPolyline(ne.polygon[0], oldEdge.polygon);
+      const m1 = closestOnPolyline(ne.polygon.at(-1), oldEdge.polygon);
+      if (m0.dist <= 0.065 && m1.dist <= 0.065) return true;
+    }
+  }
+
+  // Handle a Stage 1/2 feedback U-loop or multi-segment wire covered by Stage 3 polyline(s).
+  if (Array.isArray(oldEdge.polygon) && oldEdge.polygon.length >= 2) {
+    const samples = [oldEdge.polygon[0]];
+    for (let i = 0; i < oldEdge.polygon.length - 1; i++) {
+      const a = oldEdge.polygon[i];
+      const b = oldEdge.polygon[i + 1];
+      samples.push({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, b);
+    }
+    const insideCount = samples.filter((pt) => arrowEdges.some((ne) => pointCoveredByEdge(pt, ne, 0.055))).length;
+    if (insideCount / samples.length >= 0.6) return true;
+  }
+
+  return false;
+}
+
+function isConnectableArrowNode(r) {
+  if (!r?.rect || isEdgeItem(r)) return false;
+  const st = r.shapeType || r.shape_type;
+  return !PASSIVE_ARROW_ROLES.has(r.role) && st !== 'label';
+}
+
+function partitionArrowRegions(regions = []) {
+  const existingEdges = [];
+  const rawNonEdges = [];
+  for (const r of regions) {
+    if (isEdgeItem(r)) existingEdges.push({ ...r });
+    else if (r?.rect) rawNonEdges.push({ ...r });
+  }
+  const active = rawNonEdges.filter(isConnectableArrowNode);
+  if (active.length >= 2) {
+    const activeSet = new Set(active);
+    const passiveNodes = rawNonEdges.filter((r) => !activeSet.has(r));
+    return { nodes: active, passiveNodes, existingEdges };
+  }
+  return { nodes: rawNonEdges, passiveNodes: [], existingEdges };
+}
+
 /**
  * Merge dedicated arrow-pass detections + node shape corrections back into `regions`.
  */
-export function applyArrowAnalysis({ regions = [], arrowResult = {} }) {
-  const nodes = [];
-  const existingEdges = [];
-  for (const r of regions) {
-    if (isEdgeItem(r)) existingEdges.push({ ...r });
-    else nodes.push({ ...r });
+function buildArrowNodesAndEdges({ regions = [], arrowResult = {} }) {
+  const { nodes, passiveNodes, existingEdges } = partitionArrowRegions(regions);
+
+  // Ensure every node has a guaranteed-unique temporary ID even when upstream tiles/crops reused raw IDs like "n1".
+  const usedIds = new Set();
+  for (let i = 0; i < passiveNodes.length + nodes.length; i++) {
+    const n = i < nodes.length ? nodes[i] : passiveNodes[i - nodes.length];
+    if (i < nodes.length) n._origNext = Array.isArray(n.next) ? [...n.next] : [];
+    let id = String(n.id || n.tempId || '').trim();
+    if (!id || usedIds.has(id)) {
+      const base = id ? `${id}_${i}` : `node_${i}`;
+      id = base;
+      while (usedIds.has(id)) id = `${base}_${usedIds.size}`;
+    }
+    usedIds.add(id);
+    n.id = id;
+    n.tempId = id;
+    if (!Array.isArray(n.next)) n.next = [];
   }
 
-  // Ensure every node has a stable temporary ID so directed arrow endpoints bind deterministically.
-  nodes.forEach((n, idx) => {
-    if (!n.id && !n.tempId) n.id = `node_${idx}`;
-    else if (!n.id) n.id = n.tempId;
-    if (!Array.isArray(n.next)) n.next = [];
-  });
-
-  // 1. Apply any highlight-shape upgrades spotted by the arrow/highlighting pass.
+  // 1. Apply any highlight-shape or clipped-box upgrades spotted by the arrow/highlighting pass.
   let updatedShapes = 0;
   for (const corr of arrowResult.nodeCorrections || []) {
     const idx = Number(corr?.index);
     if (!Number.isInteger(idx) || idx < 0 || idx >= nodes.length) continue;
     const node = nodes[idx];
+    const nextBox = boxToRect(corr.box_2d);
+    if (nextBox && iou(nextBox, node.rect) >= 0.35 && nextBox.w * nextBox.h >= node.rect.w * node.rect.h * 0.85) {
+      node.rect = nextBox;
+      if (!node.shapeType || node.shapeType === 'rect' || node.shapeType === 'rectangle') {
+        node.polygon = [];
+        node.pathType = 'rect';
+      }
+      updatedShapes++;
+    }
     const nextShape = String(corr.shape_type || corr.shapeType || '').toLowerCase().trim();
     if (nextShape && NON_RECT_SHAPES.has(nextShape) && nextShape !== node.shapeType) {
       node.shapeType = nextShape;
@@ -250,34 +391,60 @@ export function applyArrowAnalysis({ regions = [], arrowResult = {} }) {
     });
   }
 
-  // Keep any existing edge that isn't closely duplicated by a directed Arrow-pass edge.
-  const mergedEdges = [...arrowEdges];
+  return { nodes, passiveNodes, existingEdges, arrowEdges, updatedShapes };
+}
+
+export function applyArrowAnalysis({ regions = [], arrowResult = {} } = {}) {
+  const built = buildArrowNodesAndEdges({ regions, arrowResult });
+  return finalizeMergedEdges(built);
+}
+
+function finalizeMergedEdges({ nodes, passiveNodes = [], existingEdges, arrowEdges, updatedShapes }) {
+  const nodeById = new Map(nodes.map((n) => [n.id, n]));
+
+  // Upgrade any remaining coarse 2-point diagonal Stage 3 edge by slicing from a matching multi-point Stage 1/2 curve.
+  const refinedArrowEdges = arrowEdges.map((ne) => {
+    if (!isDiagonalTwoPointLine(ne.polygon)) return ne;
+    const fromNode = ne.fromTempId ? nodeById.get(ne.fromTempId) : null;
+    const toNode = ne.toTempId ? nodeById.get(ne.toTempId) : null;
+    for (const oldEdge of existingEdges) {
+      if (!Array.isArray(oldEdge.polygon) || oldEdge.polygon.length < 3) continue;
+      const m0 = closestOnPolyline(ne.polygon[0], oldEdge.polygon);
+      const m1 = closestOnPolyline(ne.polygon[1], oldEdge.polygon);
+      if (m0.dist <= 0.065 && m1.dist <= 0.065) {
+        const sliced = slicePolyline(oldEdge.polygon, m0, m1);
+        if (sliced.length >= 3) {
+          const snapped = snapPolylineToNodes(sliced, fromNode?.rect, toNode?.rect);
+          return { ...ne, polygon: snapped, rect: polylineToBox(snapped), pathType: 'polyline' };
+        }
+      }
+    }
+    return ne;
+  });
+
+  // Keep any existing edge that isn't covered/duplicated by directed Arrow-pass edges.
+  const mergedEdges = [...refinedArrowEdges];
   for (const oldEdge of existingEdges) {
-    const dup = arrowEdges.some((ne) => {
-      if (!oldEdge.rect || !ne.rect) return false;
-      if (iou(oldEdge.rect, ne.rect) > 0.45) return true;
-      const oc = centerOf(oldEdge.rect);
-      const nc = centerOf(ne.rect);
-      return Math.hypot(oc.x - nc.x, oc.y - nc.y) < 0.035;
-    });
-    if (!dup) mergedEdges.push(oldEdge);
+    if (!isExistingEdgeCovered(oldEdge, refinedArrowEdges)) {
+      mergedEdges.push(oldEdge);
+    }
   }
 
   return {
-    regions: [...nodes, ...mergedEdges],
-    addedEdges: arrowEdges.length,
+    regions: [...passiveNodes, ...nodes, ...mergedEdges],
+    addedEdges: refinedArrowEdges.length,
     updatedShapes,
   };
 }
 
-/** Select indexed non-edge component nodes to pass into `buildAnnotatedArrowImage`. */
+/** Select indexed connectable component nodes to pass into `buildAnnotatedArrowImage`. */
 export function selectArrowNodes(regions = []) {
-  return regions.filter((r) => r?.rect && !isEdgeItem(r));
+  return partitionArrowRegions(regions).nodes;
 }
 
 /**
  * Shared Stage 3 helper: run the dedicated arrow & highlight-shape pass when supported by the provider,
- * keeping existing regions untouched if the pass is unavailable or fails.
+ * pixel-refining both Stage 3 and surviving Stage 1/2 edges with obstacle/ink validation before merging.
  */
 export async function enrichWithArrowPass({ provider, imageBuffer, regions = [], logger = null } = {}) {
   if (typeof provider?.analyzeArrows !== 'function') return regions;
@@ -291,9 +458,57 @@ export async function enrichWithArrowPass({ provider, imageBuffer, regions = [],
       mimeType: annotated.mimeType,
       nodes: arrowNodes,
     });
-    if (!arrowResult?.edges?.length && !arrowResult?.nodeCorrections?.length) return regions;
-    const merged = applyArrowAnalysis({ regions, arrowResult });
-    return merged.regions;
+    if (!arrowResult?.edges?.length && !arrowResult?.nodeCorrections?.length) {
+      // Even if Stage 3 found nothing new, still validate/prune bad Stage 1/2 edges against node & container boundaries.
+      if (!imageBuffer) return regions;
+      const { nodes, passiveNodes, existingEdges } = partitionArrowRegions(regions);
+      if (!existingEdges.length) return regions;
+      const validOld = (await refineArrowEdges(imageBuffer, existingEdges, [...nodes, ...passiveNodes])).filter((e) => !e.invalidEdge);
+      return [...passiveNodes, ...nodes, ...validOld];
+    }
+
+    const built = buildArrowNodesAndEdges({ regions, arrowResult });
+    const maskAll = [...built.nodes, ...built.passiveNodes];
+    if (imageBuffer) {
+      const nodeById = new Map(built.nodes.map((n) => [n.id, n]));
+      if (built.arrowEdges.length) {
+        const tracedNew = await refineArrowEdges(imageBuffer, built.arrowEdges, maskAll);
+        const validEdges = [];
+        for (const ne of tracedNew) {
+          if (ne.invalidEdge) continue;
+          if (ne.refined === 'edge' && ne.polygon?.length >= 2) {
+            const fromNode = ne.fromTempId ? nodeById.get(ne.fromTempId) : null;
+            const toNode = ne.toTempId ? nodeById.get(ne.toTempId) : null;
+            const snapped = snapPolylineToNodes(ne.polygon, fromNode?.rect, toNode?.rect);
+            validEdges.push({ ...ne, polygon: snapped, rect: polylineToBox(snapped) });
+          } else {
+            validEdges.push(ne);
+          }
+        }
+        built.arrowEdges = validEdges;
+      }
+
+      if (built.existingEdges.length) {
+        const validatedOld = await refineArrowEdges(imageBuffer, built.existingEdges, maskAll);
+        built.existingEdges = validatedOld.filter((e) => !e.invalidEdge);
+      }
+
+      // Rebuild node.next from original stage links + validated arrow edges so dropped hallucinated arrows don't leave ghost links
+      for (const n of built.nodes) {
+        n.next = Array.isArray(n._origNext) ? [...n._origNext] : [];
+        delete n._origNext;
+      }
+      for (const ve of built.arrowEdges) {
+        if (ve.fromTempId && ve.toTempId && ve.fromTempId !== ve.toTempId) {
+          const fn = nodeById.get(ve.fromTempId);
+          if (fn && !fn.next.includes(ve.toTempId)) fn.next.push(ve.toTempId);
+        }
+      }
+    } else {
+      for (const n of built.nodes) delete n._origNext;
+    }
+
+    return finalizeMergedEdges(built).regions;
   } catch (err) {
     logger?.warn?.({ err: err?.message }, 'Dedicated arrow pass skipped; keeping Stage 1/2 detections');
     return regions;

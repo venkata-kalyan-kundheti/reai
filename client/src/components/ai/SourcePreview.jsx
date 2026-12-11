@@ -23,7 +23,16 @@ export function SourcePreview() {
         top: `${top}px`,
       }}
     >
-      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 600, color: 'var(--accent-primary)', marginBottom: '4px' }}>
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: '6px',
+          fontWeight: 600,
+          color: chunk.type === 'image_region' ? 'var(--highlight-hover-border)' : 'var(--text-primary)',
+          marginBottom: '5px',
+        }}
+      >
         {chunk.type === 'image_region' ? (
           <>
             <CrosshairIcon size={13} />
@@ -36,7 +45,7 @@ export function SourcePreview() {
           <span>Page {chunk.page} • Source Snippet</span>
         )}
       </div>
-      <div style={{ color: '#e5e5e5', lineHeight: 1.4 }}>
+      <div style={{ color: 'var(--text-secondary)', lineHeight: 1.48 }}>
         "{chunk.text.slice(0, 220)}{chunk.text.length > 220 ? '...' : ''}"
       </div>
     </div>

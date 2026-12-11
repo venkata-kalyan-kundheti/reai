@@ -14,6 +14,7 @@ const segmentSchema = new mongoose.Schema(
     text: { type: String, required: true, maxlength: 4000 },
     sources: [{ type: String }],
     confidence: { type: String, enum: ['high', 'low'], default: 'high' },
+    confidenceReason: { type: String },
     section: { type: Number }, // which document section produced it (used to resume after a failure)
   },
   { _id: false }

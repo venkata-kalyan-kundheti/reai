@@ -29,13 +29,19 @@ function findGutter(lines) {
 }
 
 export function orderLines(lines) {
-  const sorted = [...lines].sort((a, b) => a.centerY - b.centerY || a.rect.x - b.rect.x);
+  // Keep vertical/rotated labels (e.g. chart Y-axes) out of 2-column prose gutter detection
+  const horizontal = lines.filter((l) => !l.isVertical);
+  const vertical = lines.filter((l) => l.isVertical);
+
+  const sorted = [...horizontal].sort((a, b) => a.centerY - b.centerY || a.rect.x - b.rect.x);
   const out = [];
   let band = [];
 
   const flush = () => {
     if (!band.length) return;
-    const centre = findGutter(band);
+    // Ignore multi-cell tabular bands when deciding 2-column prose gutters
+    const proseOnly = band.filter((l) => (l.rowCellCount || 1) <= 2);
+    const centre = proseOnly.length >= 8 ? findGutter(proseOnly) : findGutter(band);
     if (centre === null) {
       band.forEach((l) => {
         l.column = 0;
@@ -68,6 +74,11 @@ export function orderLines(lines) {
     }
   }
   flush();
+
+  for (const v of vertical) {
+    v.column = 0;
+    out.push(v);
+  }
   return out;
 }
 

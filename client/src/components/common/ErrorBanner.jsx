@@ -1,22 +1,24 @@
 import React from 'react';
 
-export function ErrorBanner({ message, onDismiss }) {
+export function ErrorBanner({ message, onDismiss, style }) {
   if (!message) return null;
 
   return (
     <div
       style={{
         background: 'rgba(239, 68, 68, 0.12)',
-        border: '1px solid rgba(248, 113, 113, 0.42)',
+        border: '1px solid rgba(248, 113, 113, 0.45)',
         color: '#fecaca',
-        boxShadow: '0 6px 20px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.05)',
-        padding: '10px 16px',
+        boxShadow: '0 8px 24px rgba(0, 0, 0, 0.3)',
+        padding: '10px 14px',
         borderRadius: 'var(--radius-sm)',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
-        fontSize: '0.85rem',
-        margin: '12px',
+        gap: '12px',
+        fontSize: '0.84rem',
+        margin: '10px 12px 0',
+        ...style,
       }}
     >
       <span>{message}</span>

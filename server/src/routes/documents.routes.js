@@ -1,7 +1,9 @@
 import { Router } from 'express';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { uploadSingle } from '../middleware/upload.js';
+import { writeLimiter } from '../middleware/rateLimit.js';
 import {
+  listDocuments,
   createDocument,
   getDocument,
   getChunks,
@@ -11,7 +13,8 @@ import {
 
 const router = Router();
 
-router.post('/', uploadSingle, asyncHandler(createDocument));
+router.get('/', asyncHandler(listDocuments));
+router.post('/', writeLimiter, uploadSingle, asyncHandler(createDocument));
 router.get('/:id', asyncHandler(getDocument));
 router.get('/:id/chunks', asyncHandler(getChunks));
 router.get('/:id/file', asyncHandler(getFile));

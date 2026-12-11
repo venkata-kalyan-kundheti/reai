@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { createCanvas } from '@napi-rs/canvas';
-import { refineItems, erode, components, shapeTypeToPolygon } from './refine.js';
+import { refineItems, refineAnalysis, erode, components, shapeTypeToPolygon } from './refine.js';
 import { iou } from './regions.js';
 
 /* ---------- deterministic synthetic diagrams with exact ground truth ---------- */
@@ -307,6 +307,42 @@ describe('box refinement against ground truth', () => {
     expect(out.polygon).toHaveLength(4);
     expect(shapeTypeToPolygon({ x: 0.1, y: 0.1, w: 0.2, h: 0.2 }, 'oval')).toHaveLength(16);
   });
+
+  it('keeps borderless multi-box diagram containers as clean rects without zig-zag polygons or prose capture', async () => {
+    const c = createCanvas(900, 500);
+    const g = c.getContext('2d');
+    g.fillStyle = '#ffffff';
+    g.fillRect(0, 0, 900, 500);
+
+    // Body prose line just above the flowchart (within textCandidate's tolY window!)
+    g.fillStyle = '#111111';
+    g.font = '16px sans-serif';
+    g.fillText('Important prose paragraph right above the diagram that must not be captured.', 60, 200);
+
+    // 4 separate flowchart boxes + horizontal arrows + lower feedback pill (no outer drawn border)
+    g.lineWidth = 2.5;
+    for (let i = 0; i < 4; i++) {
+      const bx = 60 + i * 210;
+      g.strokeStyle = '#1e3a5f';
+      g.strokeRect(bx, 220, 150, 90);
+      if (i < 3) {
+        g.beginPath();
+        g.moveTo(bx + 154, 265);
+        g.lineTo(bx + 206, 265);
+        g.stroke();
+      }
+    }
+    g.fillStyle = '#d1fae5';
+    g.fillRect(250, 360, 400, 40);
+
+    const diagramRect = { x: 55 / 900, y: 215 / 500, w: 790 / 900, h: 190 / 500 };
+    const [diagOut] = await refineItems(c.toBuffer('image/png'), [
+      { role: 'diagram', shapeType: 'rect', rect: diagramRect },
+    ]);
+    expect(diagOut.pathType || 'rect').toBe('rect');
+    expect(diagOut.polygon || []).toEqual([]);
+    expect(diagOut.rect).toEqual(diagramRect);
+  });
 });
 
 describe('morphology helpers', () => {
@@ -318,5 +354,174 @@ describe('morphology helpers', () => {
     const comps = components(erode(m, w, h, 2), w, h);
     expect(comps).toHaveLength(1);
     expect(comps[0].maxX).toBeLessThan(15);
+  });
+});
+
+describe('CPU diagram highlighting regressions', () => {
+  it('snaps onto an enclosed inner white unit box instead of swelling onto surrounding bypass wires', async () => {
+    const c = createCanvas(800, 500);
+    const g = c.getContext('2d');
+    g.fillStyle = '#eef2f8';
+    g.fillRect(0, 0, 800, 500);
+
+    // Adjacent pipeline register bars EX/MEM and MEM/WB (similar to CPU diagram)
+    g.fillStyle = '#ffe2a0';
+    g.fillRect(558, 120, 14, 300);
+    g.strokeStyle = '#7c5c1e';
+    g.lineWidth = 1.5;
+    g.strokeRect(558, 120, 14, 300);
+    g.fillRect(686, 120, 14, 300);
+    g.strokeRect(686, 120, 14, 300);
+
+    // Outer bypass wires above & below Data memory forming a loop between bars
+    g.strokeStyle = '#1f2937';
+    g.lineWidth = 2;
+    g.beginPath();
+    g.moveTo(572, 200);
+    g.lineTo(686, 200);
+    g.moveTo(572, 345);
+    g.lineTo(686, 345);
+    g.stroke();
+
+    // Inner Data memory white box (600..666, 232..314)
+    g.fillStyle = '#ffffff';
+    g.fillRect(600, 232, 66, 82);
+    g.strokeStyle = '#111827';
+    g.lineWidth = 2;
+    g.strokeRect(600, 232, 66, 82);
+    g.fillStyle = '#111827';
+    g.font = 'bold 12px sans-serif';
+    g.fillText('Data mem', 606, 274);
+
+    // Loose Stage 1/2 guess wrapping the outer wire loop and neighbor bars
+    const looseGuess = { x: 575 / 800, y: 204 / 500, w: 110 / 800, h: 140 / 500 };
+    const [out] = await refineItems(c.toBuffer('image/png'), [
+      { role: 'unit', shapeType: 'rect', rect: looseGuess },
+    ]);
+
+    const truth = { x: 600 / 800, y: 232 / 500, w: 66 / 800, h: 82 / 500 };
+    expect(iou(out.rect, truth)).toBeGreaterThan(0.84);
+    expect(out.rect.w).toBeLessThan(0.11);
+    expect(out.polygon.length).toBeLessThanOrEqual(8);
+  });
+
+  it('traces dashed thin vertical control edges as full polylines while keeping label-shaped signals as text rects', async () => {
+    const c = createCanvas(800, 500);
+    const g = c.getContext('2d');
+    g.fillStyle = '#f8fafc';
+    g.fillRect(0, 0, 800, 500);
+
+    // Dashed vertical control signal line (2px wide, x = 500, y = 70..215)
+    g.strokeStyle = '#2563eb';
+    g.lineWidth = 2;
+    g.setLineDash([8, 5]);
+    g.beginPath();
+    g.moveTo(500, 70);
+    g.lineTo(500, 215);
+    g.stroke();
+    g.setLineDash([]);
+
+    // Text label for a control signal
+    g.fillStyle = '#0f172a';
+    g.font = '13px sans-serif';
+    g.fillText('sel=branch_taken', 24, 260);
+
+    const [edgeOut, labelOut] = await refineItems(c.toBuffer('image/png'), [
+      { role: 'control_signal', shapeType: 'arrow', rect: { x: 499 / 800, y: 70 / 500, w: 2 / 800, h: 145 / 500 } },
+      { role: 'control_signal', shapeType: 'label', rect: { x: 18 / 800, y: 244 / 500, w: 120 / 800, h: 24 / 500 } },
+    ]);
+
+    expect(edgeOut.refined).toBe('edge');
+    expect(edgeOut.pathType).toBe('polyline');
+    const ys = edgeOut.polygon.map((p) => p.y);
+    expect(Math.max(...ys) - Math.min(...ys)).toBeGreaterThan(110 / 500);
+
+    expect(labelOut.refined).toBe('text');
+    expect(labelOut.pathType).toBe('rect');
+    expect(labelOut.polygon).toEqual([]);
+  });
+
+  it('drops concave comb/spike polygon contours for rectangle nodes', async () => {
+    const c = createCanvas(600, 400);
+    const g = c.getContext('2d');
+    g.fillStyle = '#ffffff';
+    g.fillRect(0, 0, 600, 400);
+
+    // Rectangle with a thick protruding leg at bottom-right creating a concave L/spike contour if kept raw
+    g.fillStyle = '#e2e8f0';
+    g.strokeStyle = '#1e293b';
+    g.lineWidth = 2;
+    g.fillRect(150, 100, 200, 140);
+    g.strokeRect(150, 100, 200, 140);
+    g.fillRect(320, 240, 22, 70);
+    g.strokeRect(320, 240, 22, 70);
+
+    const [out] = await refineItems(c.toBuffer('image/png'), [
+      { role: 'unit', shapeType: 'rect', rect: { x: 145 / 600, y: 95 / 400, w: 210 / 600, h: 165 / 400 } },
+    ]);
+    // Must not keep an L-shaped/spiked >4-vertex concave polygon for a rect shapeType
+    expect(out.polygon.length).toBeLessThanOrEqual(4);
+  });
+});
+
+describe('general multi-image highlighting accuracy & noise pruning', () => {
+  it('keeps whole two-tone and icon+label components instead of shrinking onto just the header or icon', async () => {
+    const c = createCanvas(800, 500);
+    const g = c.getContext('2d');
+    g.fillStyle = '#ffffff';
+    g.fillRect(0, 0, 800, 500);
+
+    // 1. Icon above detached caption label (no outer border around both)
+    g.fillStyle = '#2563eb';
+    g.fillRect(110, 80, 56, 48);
+    g.fillStyle = '#0f172a';
+    g.font = 'bold 14px sans-serif';
+    g.fillText('Auth Gateway', 86, 154);
+
+    // 2. Two-tone card: saturated header banner + low-contrast subtle body outline (#e5eaf2, diff ~26 < 36)
+    g.fillStyle = '#1d4ed8';
+    g.fillRect(420, 80, 180, 38);
+    g.fillStyle = '#ffffff';
+    g.fillRect(420, 118, 180, 88);
+    g.strokeStyle = '#e5eaf2';
+    g.lineWidth = 2;
+    g.strokeRect(420, 118, 180, 88);
+    g.fillStyle = '#1e293b';
+    g.font = '13px sans-serif';
+    g.fillText('Worker Queue', 435, 165);
+
+    const iconCardModel = { x: 80 / 800, y: 74 / 500, w: 130 / 800, h: 94 / 500 };
+    const twoToneModel = { x: 416 / 800, y: 76 / 500, w: 188 / 800, h: 134 / 500 };
+
+    const [iconOut, cardOut] = await refineItems(c.toBuffer('image/png'), [
+      { role: 'node', shapeType: 'rect', rect: iconCardModel },
+      { role: 'unit', shapeType: 'rect', rect: twoToneModel },
+    ]);
+
+    // Both must continue enclosing their lower label/body portions instead of shrinking onto top half
+    expect(iconOut.rect.y + iconOut.rect.h).toBeGreaterThanOrEqual(148 / 500);
+    expect(cardOut.rect.y + cardOut.rect.h).toBeGreaterThanOrEqual(195 / 500);
+  });
+
+  it('prunes empty background-only noise detections during refineAnalysis while keeping real boxes', async () => {
+    const c = createCanvas(600, 400);
+    const g = c.getContext('2d');
+    g.fillStyle = '#ffffff';
+    g.fillRect(0, 0, 600, 400);
+    g.strokeStyle = '#111827';
+    g.lineWidth = 2;
+    g.strokeRect(80, 120, 140, 80);
+
+    const out = await refineAnalysis(c.toBuffer('image/png'), {
+      textBlocks: [],
+      regions: [
+        { label: 'Real Box', role: 'node', shapeType: 'rect', rect: { x: 80 / 600, y: 120 / 400, w: 140 / 600, h: 80 / 400 } },
+        // Hallucinated tiny empty region on blank background
+        { label: 'Stray noise', role: 'node', shapeType: 'rect', rect: { x: 400 / 600, y: 50 / 400, w: 40 / 600, h: 30 / 400 } },
+      ],
+    });
+
+    expect(out.regions).toHaveLength(1);
+    expect(out.regions[0].label).toBe('Real Box');
   });
 });

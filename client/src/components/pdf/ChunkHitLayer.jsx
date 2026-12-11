@@ -81,6 +81,7 @@ export function ChunkHitLayer({ pageNumber, pageWidth, pageHeight }) {
           {polyChunks.map((chunk) => (
             <polygon
               key={chunk.chunkId}
+              id={`chunk-${chunk.chunkId}`}
               points={polyToSvgPoints(chunk.regionPolygon, pageWidth, pageHeight)}
               fill="transparent"
               cursor="pointer"
@@ -94,6 +95,7 @@ export function ChunkHitLayer({ pageNumber, pageWidth, pageHeight }) {
           {polylineChunks.map((chunk) => (
             <path
               key={chunk.chunkId}
+              id={`chunk-${chunk.chunkId}`}
               d={polylineToSvgPath(chunk.regionPolygon, pageWidth, pageHeight)}
               fill="none"
               stroke="transparent"

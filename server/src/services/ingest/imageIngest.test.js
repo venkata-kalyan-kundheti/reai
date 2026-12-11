@@ -6,7 +6,7 @@ import { createCanvas } from '@napi-rs/canvas';
 import { env } from '../../config/env.js';
 import { normalizeImage, validateImageHeader, MAX_SIDE } from './imagePrep.js';
 import { planTiles, mapRectFromTile, mergeTileResults } from './imageTiles.js';
-import { assignFlowOrder, snapRegionsToText, normalizeRegions } from '../vision/regions.js';
+import { assignFlowOrder, snapRegionsToText, normalizeRegions, clipContainersFromBodyText } from '../vision/regions.js';
 import { analyzeImage as mockAnalyze } from '../vision/mockProvider.js';
 import { analyzeWholeImage } from './imagePipeline.js';
 import { detectFileType } from '../../utils/fileType.js';
@@ -173,6 +173,61 @@ describe('region quality helpers', () => {
     expect(partialSnap[0].snapped).toBe(true);
     expect(partialSnap[0].rect.x + partialSnap[0].rect.w / 2).toBeCloseTo(0.675, 5);
   });
+
+  it('never teleports diagram nodes onto body prose paragraphs or shifts diagram containers onto headings', () => {
+    const pageChunks = [
+      {
+        type: 'paragraph',
+        text: 'A trade generally involves a buyer, a seller, an instrument, a price, and an order. Orders are submitted through a broker or trading platform and executed on an exchange.',
+        bbox: { x: 0.095, y: 0.219, w: 0.81, h: 0.058 },
+      },
+      {
+        type: 'heading',
+        text: 'Trading Process at a Glance',
+        bbox: { x: 0.092, y: 0.681, w: 0.25, h: 0.013 },
+      },
+    ];
+    const diagramNode = { label: 'Broker or trading platform', role: 'node', rect: { x: 0.51, y: 0.706, w: 0.12, h: 0.104 } };
+    const diagramContainer = { label: 'Trading Process at a Glance', role: 'diagram', rect: { x: 0.085, y: 0.706, w: 0.83, h: 0.16 } };
+    const out = snapRegionsToText([diagramNode, diagramContainer], pageChunks);
+    expect(out[0].snapped).toBeUndefined();
+    expect(out[0].rect.y).toBeCloseTo(0.706, 5);
+    expect(out[1].snapped).toBeUndefined();
+    expect(out[1].rect.y).toBeCloseTo(0.706, 5);
+  });
+
+  it('deduplicates nested same-label diagrams, expands them to cover connected feedback loops, and clips prose overlap', () => {
+    const raw = [
+      { id: 'd1', label: 'Trading Process at a Glance', role: 'diagram', figure: 'Trading Process at a Glance', box_2d: [590, 84, 812, 914] },
+      { id: 'd2', label: 'Trading Process at a Glance', role: 'diagram', figure: 'Trading Process at a Glance', box_2d: [706, 84, 806, 914] },
+      { id: 'n1', label: 'Identify opportunity', role: 'stage', figure: 'Trading Process at a Glance', seq: 1, box_2d: [706, 84, 810, 197], next: ['n6'] },
+      { id: 'n6', label: 'Trade executed', role: 'stage', figure: 'Trading Process at a Glance', seq: 6, box_2d: [706, 808, 810, 912], next: ['n7'] },
+      { id: 'n7', label: 'Monitor position', role: 'node', figure: 'Trading Process at a Glance', seq: 7, box_2d: [834, 287, 864, 716], next: ['n1'] },
+    ];
+    const norm = normalizeRegions(raw, 1);
+    const diagrams = norm.filter((x) => x.role === 'diagram');
+    expect(diagrams).toHaveLength(1);
+    // Expanded to cover bottom feedback pill n7 (y up to 0.864)
+    expect(diagrams[0].rect.y + diagrams[0].rect.h).toBeGreaterThanOrEqual(0.864);
+
+    // Clip off upper prose overlap above the diagram nodes
+    const textChunks = [
+      {
+        type: 'paragraph',
+        text: 'Important: Trading involves the possibility of losing money. Leverage can magnify both gains and losses across markets.',
+        bbox: { x: 0.095, y: 0.63, w: 0.81, h: 0.037 },
+      },
+      {
+        type: 'heading',
+        text: 'Trading Process at a Glance',
+        bbox: { x: 0.092, y: 0.681, w: 0.25, h: 0.013 },
+      },
+    ];
+    const clipped = clipContainersFromBodyText(norm, textChunks);
+    const diag = clipped.find((x) => x.role === 'diagram');
+    expect(diag.rect.y).toBeGreaterThanOrEqual(0.694);
+    expect(diag.rect.y).toBeLessThanOrEqual(0.706);
+  });
 });
 
 /* ---- whole pipeline with in-memory models ---- */
@@ -222,5 +277,96 @@ describe('runImagePipeline', () => {
     await runImagePipeline('doc2');
     expect(store.doc.status).toBe('failed');
     expect(store.doc.errorCode).toBe('BAD_IMAGE');
+  });
+});
+
+describe('mergeTileResults clipped text fragment deduplication', () => {
+  it('merges same-row clipped tile text fragments into the full unclipped line regardless of tile order', () => {
+    const fullLine = {
+      text: 'BEQ is resolved in EX (predict-not-taken, 2-cycle penalty). Control signals are generated once in ID and flow along.',
+      rect: { x: 0.291, y: 0.044, w: 0.421, h: 0.014 },
+      confidence: 'high',
+    };
+    const clippedFrag = {
+      text: 'erated once in ID and flow along.',
+      rect: { x: 0.51, y: 0.044, w: 0.192, h: 0.014 },
+      confidence: 'high',
+    };
+
+    const forward = mergeTileResults([
+      { textBlocks: [fullLine], regions: [] },
+      { textBlocks: [clippedFrag], regions: [] },
+    ]);
+    expect(forward.textBlocks).toHaveLength(1);
+    expect(forward.textBlocks[0].text).toBe(fullLine.text);
+
+    const reverse = mergeTileResults([
+      { textBlocks: [clippedFrag], regions: [] },
+      { textBlocks: [fullLine], regions: [] },
+    ]);
+    expect(reverse.textBlocks).toHaveLength(1);
+    expect(reverse.textBlocks[0].text).toBe(fullLine.text);
+  });
+
+  it('prevents partial zoomed-crop regions from shrinking full Stage 1 nodes and merges overlapping sibling detections', () => {
+    const fullNode = {
+      label: 'Auth Service',
+      role: 'node',
+      description: 'Validates JWT and user session permissions',
+      rect: { x: 0.1, y: 0.2, w: 0.2, h: 0.18 },
+      confidence: 'high',
+    };
+    const partialCrop = {
+      label: 'Auth',
+      role: 'node',
+      description: 'Icon header',
+      rect: { x: 0.11, y: 0.21, w: 0.18, h: 0.08 },
+      fromZoomedCrop: true,
+      confidence: 'high',
+    };
+
+    const merged = mergeTileResults([
+      { textBlocks: [], regions: [fullNode] },
+      { textBlocks: [], regions: [partialCrop] },
+    ]);
+    expect(merged.regions).toHaveLength(1);
+    expect(merged.regions[0].rect.h).toBeCloseTo(0.18, 4);
+
+    // Cross-label overlapping sibling detections (IoU ~0.78) deduplicate cleanly in normalizeRegions
+    const deduped = normalizeRegions(
+      [
+        { label: 'Auth Service', role: 'node', box_2d: [200, 100, 380, 300], confidence: 'high' },
+        { label: 'Authentication Token Gateway Service', role: 'node', box_2d: [205, 108, 375, 295], confidence: 'high' },
+      ],
+      1
+    );
+    expect(deduped).toHaveLength(1);
+  });
+
+  it('deduplicates clipped container halves and header labels when container titles differ slightly across crops', async () => {
+    const { mergeStageWithCrops } = await import('./imageTiles.js');
+    const stage1 = {
+      textBlocks: [],
+      regions: [
+        { id: 'c1', label: 'RAG Pipeline', role: 'container', rect: { x: 0.221, y: 0.466, w: 0.558, h: 0.209 }, confidence: 'high' },
+      ],
+    };
+    const crops = [
+      {
+        textBlocks: [],
+        regions: [
+          { id: 'c1', label: 'RAG Pipeline Container', role: 'container', rect: { x: 0.222, y: 0.468, w: 0.318, h: 0.071 }, clippedFromEdge: true },
+          { id: 'c2', label: 'RAG Pipeline Container', role: 'container', rect: { x: 0.223, y: 0.489, w: 0.318, h: 0.184 }, clippedFromEdge: true },
+          { id: 'l1', label: 'RAG Pipeline', role: 'label', rect: { x: 0.435, y: 0.467, w: 0.130, h: 0.046 } },
+        ],
+      },
+    ];
+
+    const merged = mergeStageWithCrops(stage1, crops);
+    // Namespacing ensures c1 from stage1 and c1 from crop never collide!
+    const norm = normalizeRegions(merged.regions, 1);
+    expect(norm.filter((r) => r.role === 'container')).toHaveLength(1);
+    expect(norm.find((r) => r.role === 'container').rect.w).toBeCloseTo(0.558, 3);
+    expect(norm.filter((r) => r.role === 'label')).toHaveLength(0);
   });
 });

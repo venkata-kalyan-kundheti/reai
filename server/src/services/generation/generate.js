@@ -8,6 +8,7 @@ import { classifyError, USER_MESSAGES } from '../llm/errors.js';
 import { sectionChunks, targetSegmentCount } from './sectioning.js';
 import { buildOutline, dedupeDiagramTextChunks } from './context.js';
 import { prepareSegment } from './validateSegments.js';
+import { verifySuspectSegments } from './confidence.js';
 import { runSection } from './sectionRunner.js';
 import { loadDocumentVisualParts } from './visualContext.js';
 import { runner } from './runner.js';
@@ -134,6 +135,7 @@ export async function runGeneration(generationId, { resume = false, parallel } =
         parts: secVisual.parts,
         extraTokens: secVisual.extraTokens,
         mediaResolution: secVisual.mediaResolution,
+        onNotice: (n) => runner.emitEvent(id, 'notice', n),
         onSegment: async (raw) => {
           buffered.push(raw);
         },
@@ -199,6 +201,19 @@ export async function runGeneration(generationId, { resume = false, parallel } =
 
       usageCalls += result.calls;
       usageTokens += result.tokens;
+
+      // Verify any low-confidence segments in this section against their cited chunks without delaying streaming.
+      const secSegments = emitted.filter((s) => s.section === i);
+      const verifiedUpdates = await verifySuspectSegments({ segments: secSegments, chunkMap, signal });
+      for (const upd of verifiedUpdates) {
+        const idx = emitted.findIndex((s) => s.segmentId === upd.segmentId);
+        if (idx >= 0) emitted[idx] = upd;
+        await Generation.updateOne(
+          { _id: gen._id, 'segments.segmentId': upd.segmentId },
+          { $set: { 'segments.$.confidence': upd.confidence, 'segments.$.confidenceReason': upd.confidenceReason || null } }
+        );
+        runner.emitEvent(id, 'segment', upd);
+      }
 
       await Generation.updateOne(
         { _id: gen._id },
