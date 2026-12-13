@@ -1,570 +1,358 @@
-# ReAI: Split-Screen AI Document Explainer (MERN)
+# ReAI — Split-Screen AI Document & Diagram Explainer
 
-> Working title. A student or working professional uploads a document, asks the AI to explain it, and reads the explanation **side by side with the original document**. Every AI line is linked to the exact place in the document it came from, and the link works in both directions.
+**Understand dense technical documents, slide decks, and architecture diagrams faster — with two-way visual proof.**
 
----
+ReAI is a full-stack AI reading and diagram-analysis workbench that renders your original document side by side with a structured, streaming AI explanation. Every explanation point, step, and Q&A response is anchored to exact normalized `[0, 1]^2` coordinates on the page or diagram—so hovering or clicking an AI claim highlights the exact source sentence, table, polygon shape, or directional arrow path, and clicking any region in the document jumps directly back to its explanation.
 
-## 0. How to use this README (read first, especially if you are a code-generating model)
+[**Watch the 3m33s Demo Video**](https://youtu.be/5XUAEo3T5W0) · [**System Architecture**](#system-architecture) · [**AI Pipeline**](#ai-implementation--8-model-orchestration) · [**Getting Started**](#getting-started) · [**API Reference**](#api-reference)
 
-1. Read sections 1 to 5 fully before writing any code. They define the product, the stack and the folder structure.
-2. Sections 6 (data model), 7 (ingestion), 8 (API) and 9 (AI generation) are **contracts**. Use the exact field names, ID formats and JSON shapes given there. Do not rename or invent fields.
-3. Build in the order given in section 15. Each step has a "Done when" check. Do not start a step until the previous one passes its check.
-4. If something is not specified, pick the simplest option that works and leave a comment `// TODO(decision): <what you chose and why>`.
-5. Never put business logic in route files. Routes call controllers, controllers call services, services touch the database and external APIs.
-6. All geometry (rectangles, scaling, hit-testing) lives in one file per side: `server/src/services/ingest/normalizeRect.js` and `client/src/lib/geometry.js`. All chunk and segment IDs are created in `server/src/utils/ids.js` only.
-7. Use the **mock providers** (`LLM_PROVIDER=mock`, `VISION_PROVIDER=mock`) during development, so the whole app runs without any API key.
+[![Demo Video](https://img.shields.io/badge/Demo_Video-YouTube_(3m33s)-FF0000?logo=youtube&logoColor=white)](https://youtu.be/5XUAEo3T5W0)
+[![Frontend](https://img.shields.io/badge/Client-React_18_%7C_Vite_%7C_Zustand-61DAFB?logo=react&logoColor=black)](#tech-stack)
+[![Backend](https://img.shields.io/badge/Server-Node.js_%7C_Express_%7C_MongoDB_7-339933?logo=node.js&logoColor=white)](#tech-stack)
+[![AI](https://img.shields.io/badge/AI-Google_%40google%2Fgenai_(Gemini)-4285F4?logo=google&logoColor=white)](#ai-implementation--8-model-orchestration)
+[![Tests](https://img.shields.io/badge/Unit_Tests-220_Passing_(39_Suites)-2EA44F)](#testing--benchmarks)
 
 ---
 
-## 1. Product summary
+## Overview & Motivation
 
-### The problem
-People do not trust AI summaries because they cannot see where each statement came from, and they get lost jumping between a long document and a chat window.
+### Target Audience
+- **Students & Exam Candidates:** Studying dense textbooks, lecture slide decks, equations, and multi-step system flows.
+- **Researchers & Analysts:** Reviewing academic papers, multi-column publications, tables, and embedded figures where every claim must be verifiable.
+- **Software & Hardware Engineers:** Dissecting architecture schematics, RAG workflows, circuit block diagrams, and execution pipelines.
 
-### The solution
-A two-pane screen:
+### The Problem with Conventional AI Chatbots
+1. **Lost Context & Unverified Claims:** Chatbots dump unanchored walls of text in a separate window, forcing constant tab-switching and manual searching to verify whether a summary reflects the actual source.
+2. **Single-Feed Scroll Fatigue:** High-level summaries, targeted follow-up questions, and beginner clarifications all pile into one linear chat history, burying key takeaways.
+3. **Diagram Blindness & Bounding-Box Drift:** Text-only assistants flatten flowcharts and system diagrams into prose—losing topology and execution order—while naive vision-LLM bounding boxes often drift off drawn borders or miss dense labels.
 
-- **Left or right pane: the original document** (PDF viewer).
-- **Other pane: AI-generated explanation**, split into small *segments* (a heading, a paragraph, a bullet, a step).
-- **Hover or click an AI segment** and the document scrolls to and highlights the exact source passage (or image region).
-- **Click a paragraph, line or image in the document** and the AI panel scrolls to the segment that explains it.
-- The user controls the experience: close or reopen either pane, turn pointing off, pin a highlight, choose a level and a goal.
+### How ReAI Solves It
 
-### Core user flow
-1. Upload a file. The server parses it into **chunks** with page coordinates.
-2. The user optionally types a question and optionally picks **Level** and **Goal**. If nothing is chosen, defaults apply (Medium, Understanding, question "Explain this document").
-3. The server streams AI **segments**, each with `sources` (chunk IDs).
-4. The user reads, hovers, clicks, selects text to ask follow-ups, or presses "I didn't get this" on any segment.
-
-### Options (all optional)
-
-| Option | Values | Default | What it changes |
-|---|---|---|---|
-| Level | `beginner`, `medium`, `experienced` | `medium` | How much background is explained |
-| Goal | `exam`, `presentation`, `understanding` | `understanding` | The shape of the output |
-
----
-
-## 2. Scope by phase
-
-| Phase | Name | Contents |
+| Dimension | Linear AI Chatbots | ReAI Workbench |
 |---|---|---|
-| 1 | Text linking (MVP) | Upload text PDF, parse to chunks, generate segments with citations, two-way hover/click linking |
-| 2 | Controls and comfort | Close/reopen panes, swap sides, drag divider, sync modes, pin, source preview, prev/next source, "Back to where I was", low-confidence dashed highlight, keyboard shortcuts |
-| 3 | Level and Goal | The two chips, regeneration without re-upload, caching of each combination |
-| 4 | Interaction features | Select-to-ask (text selection or drawn box) and "I didn't get this" per segment |
-| 5 | Images and diagrams | Vision-model regions, region highlighting, workflow walkthrough (Play) |
-| Later | Extras | PPT and DOCX (convert to PDF first), scanned files (OCR), mobile bottom-sheet layout, accounts |
-
-**Out of scope for now:** real-time collaboration, editing the PDF, export of annotated PDFs, payments, multi-document chat.
+| **Source Grounding** | Unlinked prose or coarse page citations | **Two-way `[0, 1]^2` coordinate sync** + **Spotlight** SVG mask isolating exact lines, polygons, and arrows |
+| **Reading Ergonomics** | Single infinite scroll mixing summaries and Q&A | **Three focused tabs** (`AI Response`, `Queries`, `I didn't get this`) + collapsible/swappable split panes |
+| **Diagram Understanding** | Flat text descriptions | **4 parallel Vision workers + dedicated Arrow & Shape pass + zero-cost pixel Ink-Snapping** + animated **Tour** |
+| **Targeted Follow-ups** | Copy broken PDF text or describe coordinates in prose | **Select Box** draw-to-ask attaches zoomed visual crops + hybrid BM25/embedding retrieval |
+| **Audience Adaptation** | Generic tone | Pre-upload & live **Level × Goal** matrix (`Beginner`/`Medium`/`Experienced` × `Exam`/`Presentation`/`Understanding`) |
 
 ---
 
-## 3. Tech stack
+## Interface Showcase
 
-| Layer | Choice | Notes |
+> **Demo Walkthrough:** See ReAI running end-to-end on multi-page PDFs and complex RAG architecture diagrams in the [**3m33s YouTube Demonstration Video**](https://youtu.be/5XUAEo3T5W0).
+
+| Document Workbench & Upload Hub | Split-Screen PDF & Cited AI Response |
+|---|---|
+| ![ReAI Document Workbench](docs/screenshots/upload-workbench.jpg) | ![Split-Screen PDF and AI Response](docs/screenshots/split-screen-pdf.jpg) |
+| Drag-and-drop upload for `.pdf`, `.pptx`, `.docx`, and images (`.png`, `.jpg`, `.webp`, `.gif`) up to 25 MB, pre-upload **Level × Goal** configuration, and **Recent Documents** with tracked diagram part counts. | Side-by-side PDF and structured AI explanation with clickable page-chunk badges (`p.1 #0`), **Outline**, **Find**, zoom, pane swap, and **Tour** controls. |
+
+| Diagram Step-by-Step Breakdown | Spotlight Mode & Shape Cutouts |
+|---|---|
+| ![Split-Screen Diagram Breakdown](docs/screenshots/split-screen-diagram.jpg) | ![Spotlight Mode with Diamond and Oval Cutouts](docs/screenshots/spotlight-mode.jpg) |
+| Workflows and architecture images are parsed into numbered steps (`Step 3`, `Step 4`, `Phase 2`) wired to individual component nodes and directed edge pills (`Create Embe → Store in Ve`). | **Spotlight** dims surrounding content with an SVG mask while cutting out exact **diamond** (`#3`) and **oval** (`#5`) polygons synced with the active AI segment and **Back to where I was**. |
+
+| Three Focused Tabs (`Queries`) | Select Box Draw-to-Ask | "I didn't get this" Analogies |
 |---|---|---|
-| Database | MongoDB 7 + Mongoose | Run locally with Docker |
-| Server | Node 20+, Express 4, ES modules (`"type": "module"`) | Plain JavaScript |
-| Validation | `zod` | Validate every request body, every env var, every LLM output line |
-| Upload | `multer` (disk storage) | Size limit from env |
-| PDF parsing (server) | `pdfjs-dist` (legacy build for Node) | Gives text items with positions |
-| Office to PDF | LibreOffice headless (`soffice`) | Later phase |
-| LLM | Provider interface, one real adapter + mock | Model name from env, never hard-coded |
-| Vision | Provider interface, one real adapter + mock | Phase 5; a provider that returns bounding boxes (for example Gemini) |
-| Security middleware | `helmet`, `cors`, `express-rate-limit` | |
-| Logging | `pino` | |
-| Client | React 18 + Vite, JavaScript | |
-| Client state | `zustand` | One store for view state, one for document data |
-| PDF viewer (client) | `react-pdf` (wraps pdf.js) | Canvas and text layer; we draw our own overlays |
-| Split layout | `react-resizable-panels` | Draggable divider, collapsible panes |
-| Styling | Tailwind CSS | Optional, any CSS approach works |
-| Tests | `vitest` (both sides), `supertest` (API) | |
-
-Important: coordinates are stored in PDF-derived normalized form (section 6.3), so it does not matter that the server and the client use different pdf.js versions.
+| ![Three Focused AI Tabs](docs/screenshots/three-tabs-queries.jpg) | ![Select Box Draw-to-Ask](docs/screenshots/select-box-query.jpg) | ![I didn't get this Tooltip](docs/screenshots/simplify-analogy.jpg) |
+| **AI Response**, **Queries**, and **I didn't get this** stay cleanly separated while highlighting exact nodes and incoming arrows. | Draw a rectangle over any region (`Augment Prompt with retrieved context`) to send that exact visual crop (`Targeting: Selected box`) to the Queries engine. | Hover any dense segment and click **I didn't get this** to generate progressive everyday analogies in a dedicated linked tab. |
 
 ---
 
-## 4. Repository layout
+## System Architecture
 
+ReAI decouples **deterministic document geometry & pixel refinement** from **multi-model AI inference**, persisting normalized structural chunks and cached explanations in MongoDB while streaming UI updates over Server-Sent Events (SSE).
+
+```mermaid
+flowchart LR
+  Upload["Upload (PDF / PPTX / DOCX / Image)"] --> Sniff["Magic-Byte Sniffing & SHA-256 Dedupe"]
+  Sniff --> Branch{"Document Kind"}
+  Branch -- "PDF / Office" --> Convert["LibreOffice (soffice) -> PDF + pdfjs-dist"]
+  Convert --> TextGeo["Font-Metric Lines, Columns & Furniture Filter"]
+  Convert --> FigDetect["Operator-List Figure Scoring & Canvas Render"]
+  Branch -- "Image / Scanned PDF" --> ImgPrep["EXIF Normalize & Dual-Res Buffer (2000px / 4400px)"]
+  FigDetect --> StageA["Stage A: 4 Parallel Vision Workers (Layout, Crops, 2x2 Tiles, OCR)"]
+  ImgPrep --> StageA
+  StageA --> Refine["Ink-Snapping (Morphology, Contours, Geodesic BFS)"]
+  Refine --> StageB["Stage B: Arrow & Shape Worker ([idx] Badges + Polylines)"]
+  TextGeo --> Mongo[("MongoDB 7 (Documents, Chunks, Embeddings, Generations)")]
+  StageB --> Mongo
+  Mongo --> StageC["Stage C: 3 Reasoning Workers (SSE Stream, Hybrid Ask, Simplify + Verify)"]
+  StageC --> Scheduler["Priority Scheduler (RPM / TPM / Fallback Cascade)"]
+  Scheduler --> Client["React 18 Split-Screen Studio (Zustand + SVG Highlights)"]
 ```
+
+### Ingestion & Document Geometry Pipeline
+
+1. **Content-Sniffed Upload Validation (`server/src/utils/fileType.js`, `middleware/upload.js`):**
+   - Never trusts file extensions or client `Content-Type` headers. Reads magic bytes to identify `%PDF-`, PNG, JPEG, WebP, GIF, OOXML ZIP containers (`word/document.xml` vs. `ppt/presentation.xml`), and legacy OLE2 binary Office streams (`.doc`, `.ppt`).
+   - Performs header-only image dimension parsing (`readImageSize`) **before decoding**, rejecting decompression bombs exceeding `50,000,000` pixels or images under `32 px`.
+   - Computes SHA-256 hashes (`sha256File`) to instantaneously reuse already-processed uploads within the active workspace.
+2. **Office Conversion (`server/src/services/ingest/convertToPdf.js`):**
+   - Converts `.pptx`, `.docx`, `.ppt`, and `.doc` files via headless LibreOffice (`soffice --headless --convert-to pdf`), using an isolated temporary `-env:UserInstallation` profile per job so concurrent uploads never deadlock on LibreOffice locks.
+3. **PDF Text & Multi-Column Layout Reconstruction (`extractText.js`, `normalizeRect.js`, `buildChunks.js`, `detectColumns.js`, `detectFurniture.js`):**
+   - **Font-Metric Bounding Boxes:** Computes normalized `[0, 1]^2` rectangles from each glyph run's real font `ascent` and `descent` vectors (`styles[font]`) rather than baseline-to-em estimates.
+   - **Line, Script & Vertical Grouping:** Merges items sharing `>= 50%` vertical overlap, attaches superscripts/subscripts back to parent equation lines, strips soft hyphens with NFKC normalization, and isolates rotated/vertical text (such as chart axes) before column detection.
+   - **Furniture & Column Detection:** Strips repeated headers/footers and page numbers across multi-page PDFs, detects vertical whitespace gutters (ignoring multi-cell table bands), and chunks prose into `heading`, `paragraph`, `list_item`, `caption`, and `table` records (`MAX_CHUNK_CHARS = 1200`).
+4. **Image Normalization (`server/src/services/ingest/imagePrep.js`):**
+   - Applies EXIF orientation, flattens alpha channels onto solid white (`#ffffff`), preserves lossless PNG for diagrams/screenshots (falling back to JPEG above 4 MB), and maintains a `2000 px` display copy alongside an in-memory `4400 px` (`MAX_VISION_SIDE`) copy for crisp Stage 2 crops and pixel snapping.
+
+---
+
+### AI Implementation & 8-Model Orchestration
+
+All AI providers sit behind clean service interfaces (`services/llm/index.js`, `services/vision/index.js`), powered in production by the **Google `@google/genai` SDK** (`^2.0.0`), with an optional **Anthropic Claude adapter** (`@anthropic-ai/sdk`) and deterministic **mock providers** (`LLM_PROVIDER=mock`, `VISION_PROVIDER=mock`) for offline development and automated tests.
+
+#### Stage A — 4 Parallel Vision Workers (`VISION_API_KEYS` Pool)
+Implemented in `vision/geminiProvider.js`, `ingest/imagePipeline.js`, `ingest/visionPass.js`, and `ingest/imageTiles.js`:
+- **Whole-Page / Image Spatial Extraction:** Uses `MEDIA_RESOLUTION_HIGH` and structured spatial reasoning (`VISION_THINKING_BUDGET=1024`) with strict JSON schemas (`SCHEMA` / `IMAGE_SCHEMA`) to extract `text_blocks` and diagram `regions` (`id`, `parent_id`, `figure`, `label`, `role`, `seq`, `next`, `shape_type`, `is_complex`, `confidence`, and `[ymin, xmin, ymax, xmax]` `0–1000` coordinates). On PDFs, spatial text-chunk hints anchor vision labels directly to vector text coordinates (`formatSpatialHints`, `snapRegionsToText`).
+- **Targeted High-DPI Sub-Crops:** When containers or stages carry `is_complex=true` or dense sub-regions, `planComplexCrops` renders padded crops (`1100–2200 px`) so nested micro-blocks (e.g., MUX, ALU, registers) are detected cleanly.
+- **Adaptive `2×2` / `3×2` Dense Tiling & Tall Slicing:** Automatically re-reads dense diagrams across overlapping grids (`planGrid`) and slices ultra-tall/wide images (`long / short > 2.2`) into up to 5 overlapping strips (`planTiles`), merging duplicates across seams via IoU, containment, and label similarity (`mergeTileResults`).
+- **PDF Figure Filtering & Scanned OCR:** `findFigurePages` inspects PDF operator lists (`paintImageXObject`, `constructPath`) to skip text-only pages; if a PDF has no selectable text layer, `runScannedPdfOcr` falls back to full-page Vision OCR.
+
+#### Stage B — 1 Dedicated Arrow & Shape Worker (`ARROW_API_KEY`)
+Implemented in `vision/arrows.js` and `vision/geminiProvider.js#analyzeArrows`:
+- **Visual Index Tagging (`buildAnnotatedArrowImage`):** Draws dashed cyan outlines and compact numbered `[0]`, `[1]`, ... yellow-on-slate badges onto an in-memory copy of the diagram.
+- **Directed Path & Shape Extraction:** Prompts the dedicated arrow model with both the annotated image and component coordinate manifest to return:
+  - Directed `edges` (`from_id`, `to_id`, `label`, `role`, `bidirectional`, and multi-waypoint `path_points` tracing orthogonal bends and U-loops around intermediate boxes),
+  - `node_corrections` upgrading clipped multi-part card bounds and verifying geometric `shape_type` (`diamond`, `circle`, `oval`, `hexagon`, `parallelogram`, `cylinder`, `trapezoid`, `triangle`).
+- **Obstacle-Aware Edge Validation:** Validates both Stage 3 and earlier Stage 1/2 edges against real pixel ink and node boundaries (`refineArrowEdges`, `snapPolylineToNodes`), preventing hallucinated ghost links.
+
+#### Stage C — 3 Reasoning Workers (`LLM_API_KEYS` + `LLM_FALLBACK_MODEL` Pool)
+Implemented across `services/generation/` and `services/llm/`:
+1. **Lookahead Streaming Explainer (`generate.js`, `sectionRunner.js`, `prompts.js`):**
+   - Splits documents over `SINGLE_PASS_LIMIT_CHARS` (40,000 chars default) at heading boundaries (`sectioning.js`), passes document outlines and previous-section tails for coherence, and launches lookahead section generation when multiple LLM keys are configured.
+   - Enforces NDJSON line-by-line streaming (`ndjsonParser.js`), prompt-injection isolation (`<document_chunks>` untrusted data wrappers), and automatic `MAX_TOKENS` / mid-stream drop continuations (`LLM_MAX_CONTINUATIONS`).
+2. **Select-Box & Hybrid Retrieval Query Engine (`ask.js`, `context.js`, `embeddings.js`):**
+   - Combines spatial bounding-box intersection (`chunksInRegion`, ranking inner components above outer containers) with **Hybrid Retrieval** fused via **Reciprocal Rank Fusion (RRF)**:
+     - **Sparse Lexical:** BM25 (`k1 = 1.4`, `b = 0.75`) over tokenized chunks.
+     - **Dense Semantic:** 256-dimensional **Gemini `text-embedding-004`** vectors indexed lazily into MongoDB (`embedding: { select: false }`), with a zero-API stemmed/synonym + character-trigram fallback (`localSemanticScore`) if offline or quota-limited.
+   - Attaches zoomed image crops (`loadSelectionVisualParts`) directly to Gemini when the user uses **Select Box**, preserving recent Q&A turn context (`loadRecentAskTurns`).
+3. **Progressive Simplification & Grounding Verification (`simplify.js`, `confidence.js`):**
+   - **I didn't get this:** Generates plain-language analogies in a separate tab (up to 3 progressive attempts per segment, remembering prior explanations to switch analogies).
+   - **Dual-Stage Confidence Engine:** `evaluateConfidence` checks stemmed word/acronym/number overlap between each segment and its cited chunks (flagging suspect lines with dashed UI borders). When `LLM_VERIFY_CITATIONS=true`, `verifySuspectSegments` runs a lightweight structured Gemini verification pass (`thinkingBudget: 0`) to confirm valid analogies or attach concise mismatch reasons.
+
+---
+
+### Deterministic Pixel Refinement ("Ink-Snapping")
+
+Vision LLMs excel at identifying *what* components exist and *roughly where* they sit, but their raw bounding boxes often drift by several percent. [`server/src/services/vision/refine.js`](server/src/services/vision/refine.js) deterministically snaps loose boxes onto actual pixel geometry at **zero extra API cost**:
+
+- **Background Estimation:** Samples quantized RGB bins along the outer ring of a padded local window (biased toward the diagram's global canvas background so neighboring bars aren't mistaken for background).
+- **Shape Mode (Boxes, Cards, Containers):** Flood-fills background from window borders to isolate solid shapes + enclosed interiors, runs $O(n)$ prefix-sum morphological erosion (`erode`) to sever thin connecting arrows and separate touching boxes, selects the highest-IoU candidate component, and rebuilds the full un-eroded exterior mask. Also handles hollow wire loops and pastel/low-contrast swimlane cards.
+- **Contour & Geometry Tracing:** Extracts closed boundaries via **Moore neighborhood tracing**, simplifies vertices with **Douglas-Peucker**, validates against concave spikes and self-intersections, and stores exact polygon vertices on `Chunk.regionPolygon` (with geometric polygon synthesis fallback via `shapeTypeToPolygon` for diamonds, ovals, hexagons, cylinders, etc.).
+- **Arrow Spine Tracing (`extractEdgePolyline`):** Bridges 1 px anti-aliasing gaps and runs a **two-pass geodesic BFS** across the dominant ink component to trace L/U/S-shaped connector paths, orienting the polyline toward whichever tip holds greater arrowhead ink mass.
+- **Conservative Safety Gate:** Refinements are accepted only if `IoU >= 0.30` and the area ratio stays within `[0.35, 3.2]`; otherwise the model's original box is preserved untouched.
+
+---
+
+### Traffic Control, Resilience & Security
+
+- **Per-Bucket Priority Scheduler (`server/src/services/llm/gemini/scheduler.js`):** Tracks sliding-window RPM, TPM (estimated upfront, reconciled with `usageMetadata.totalTokenCount` on release), and concurrency per `(keyTag, model)` pair. Interactive requests (`Ask` / `Simplify`) preempt `GENERATION`, which preempts `BACKGROUND` vision tasks. On `429`, the bucket pauses for Google's `Retry-After` duration and adapts down to 60% RPM for 5 minutes; daily quota exhaustion blocks the bucket immediately so failover shifts instantly to the next key or Flash fallback model (`FLASH_FALLBACKS`).
+- **Timeouts, Abort & Crash Recovery (`geminiProvider.js`, `ask.controller.js`, `index.js`):** Enforces first-token, idle-chunk, queue, and hard request timeouts; aborts upstream Gemini streams immediately when the browser disconnects (`res.on('close')`); marks interrupted generations as resumable on server reboot (`SERVER_RESTARTED`); and purges expired guest storage hourly (`cleanup.js`).
+- **Security Hardening (`app.js`, `guestAuth.js`, `auth.controller.js`, `localDisk.js`, `rateLimit.js`):** `helmet` security headers, localhost/origin CORS allowlist, `express-rate-limit` (600 requests / 15 min global; 60 writes / 10 min) plus per-guest AI quotas, HMAC-signed `HttpOnly` cookies (`reai_guest`, `reai_user`), `scrypt` + `crypto.timingSafeEqual` password authentication, strict `zod` validation, and path-traversal guards (`resolveWithin`).
+
+---
+
+## Frontend Architecture
+
+- **State Management (`client/src/store/`):**
+  - `useDocStore.js`: Holds document metadata, `chunkMap`, streamed `segments` (idempotently upserted on SSE replay), `followups`, reverse `sourceToSegmentIndex`, and a computed `flowGraph` (`downstream`, `upstream`, `incidentEdges`, `edgeEndpoints`) powering connected node/arrow cascades.
+  - `useViewStore.js`: Controls `activeSegmentId`, `hoveredChunkId`, 1-second hover-to-Spotlight timer (`SPOTLIGHT_DELAY_MS`), `pinnedSourceId`, `highlightMode` (`spotlight` | `box`), `regionLabelsEnabled`, `leftPane` orientation, `collapsedPane`, `historyStack` (for **Back to where I was**), `selectionBox`, `walkthrough` state, and `Level × Goal` preferences.
+- **Highlight & Overlay Engine (`HighlightLayer.jsx`, `ChunkHitLayer.jsx`, `BoxSelectLayer.jsx`):** Renders SVG `<mask>` dimming cutouts, glow filters, animated dashed polylines with oriented arrowheads, dashed orange borders for low-confidence segments, and collision-free floating label pills with dashed leader lines (`tagLayout.js`).
+- **Rich Segment Rendering (`richText.jsx`):** Parses inline/display **KaTeX** equations (`$...$`, `$$...$$`, `\(...\)`, `\[...\]`), Markdown tables, fenced code blocks, bold lead prefixes, and inline citation badges (`SourceBadge.jsx`) with floating hover previews (`SourcePreview.jsx`).
+
+---
+
+## Tech Stack
+
+| Layer | Technologies |
+|---|---|
+| **Client** | React 18 (`^18.3.1`), Vite (`^5.4.0`), React Router (`^6.26.0`), Zustand (`^4.5.4`), `react-pdf` (`^9.1.1`), `react-resizable-panels` (`^2.1.0`), KaTeX (`^0.19.1`) |
+| **Server** | Node.js (ES Modules), Express 4 (`^4.19.2`), MongoDB 7 + Mongoose (`^8.5.0`), `multer`, `zod` (`^3.23.8`), `pino`, `helmet`, `cors`, `cookie-parser`, `express-rate-limit` |
+| **Document & Vision** | `pdfjs-dist` (`4.4.168`), `@napi-rs/canvas` (`^1.1.0`), headless LibreOffice (`soffice`), custom pixel morphology & contour engine (`refine.js`) |
+| **AI & Retrieval** | Google `@google/genai` (`^2.0.0`), Anthropic `@anthropic-ai/sdk` (`^0.32.1`), BM25 + `text-embedding-004` RRF hybrid search, SSE NDJSON streaming |
+| **Testing** | Vitest (`^2.0.5`), Supertest (`^7.0.0`), `@testing-library/react` (`^16.0.0`), `jsdom` |
+
+---
+
+## Repository Structure
+
+```text
 reai/
-├─ package.json                 # npm workspaces ["client","server"]; scripts: dev, test
-├─ docker-compose.yml           # mongo:7 only
-├─ .env.example
-├─ README.md
+├─ package.json                     # npm workspaces ["client", "server"]
+├─ docker-compose.yml               # mongo:7 container
+├─ .env.example                     # offline mock-mode defaults
+├─ docs/screenshots/                # UI & workflow screenshots
 ├─ server/
 │  ├─ package.json
+│  ├─ .env.example                  # full multi-key Gemini & accuracy configuration
+│  ├─ scripts/vision-debug.mjs      # CLI overlay visualizer (raw red vs refined green)
 │  └─ src/
-│     ├─ index.js               # boot: validate env, connect DB, start HTTP
-│     ├─ app.js                 # express app: middleware, routes, error handler
-│     ├─ config/env.js          # zod-validated env; the ONLY place process.env is read
-│     ├─ db/connect.js
-│     ├─ models/                # Document.js, Chunk.js, Generation.js
-│     ├─ schemas/               # zod: api.js, segment.js, chunk.js
-│     ├─ middleware/            # guestAuth.js, upload.js, rateLimit.js, errorHandler.js
-│     ├─ routes/                # documents.routes.js, generations.routes.js, ask.routes.js
-│     ├─ controllers/           # thin: parse input, call service, send response
-│     ├─ services/
-│     │  ├─ storage/            # index.js (interface), localDisk.js
-│     │  ├─ ingest/             # pipeline.js, convertToPdf.js, extractText.js, buildChunks.js,
-│     │  │                      # detectFurniture.js, detectColumns.js, normalizeRect.js, constants.js
-│     │  ├─ vision/             # index.js, geminiProvider.js, mockProvider.js   (Phase 5)
-│     │  ├─ llm/                # index.js, anthropicProvider.js, mockProvider.js, prompts.js, ndjsonParser.js
-│     │  └─ generation/         # generate.js, sectioning.js, validateSegments.js, confidence.js,
-│     │                         # ask.js, simplify.js, runner.js (in-memory emitters)
-│     └─ utils/                 # ids.js, hash.js, asyncHandler.js, logger.js, httpError.js
+│     ├─ index.js                   # bootstrap, crash recovery, hourly TTL cleanup
+│     ├─ app.js                     # Express middleware, health endpoints, routes
+│     ├─ config/env.js              # zod-validated env & key-pool helpers
+│     ├─ models/                    # Document, Chunk, Generation, User
+│     ├─ routes/ & controllers/     # auth, documents, generations, ask/simplify
+│     ├─ schemas/                   # zod request, chunk, and segment validators
+│     └─ services/
+│        ├─ ingest/                 # pipeline, imagePipeline, convertToPdf, extractText,
+│        │                          # buildChunks, detectColumns, detectFurniture, figures,
+│        │                          # imagePrep, imageTiles, normalizeRect, visionPass
+│        ├─ vision/                 # geminiProvider, mockProvider, arrows, refine, regions
+│        ├─ llm/                    # geminiProvider, gemini/scheduler, embeddings, errors,
+│        │                          # anthropicProvider, mockProvider, ndjsonParser, prompts
+│        ├─ generation/             # generate, sectionRunner, sectioning, context,
+│        │                          # confidence, validateSegments, ask, simplify, runner
+│        └─ storage/                # localDisk storage & cascade deletion
 └─ client/
-   ├─ index.html, vite.config.js
+   ├─ package.json
    └─ src/
-      ├─ main.jsx, App.jsx
-      ├─ api/                   # http.js, documents.js, generations.js, sse.js
-      ├─ store/                 # useViewStore.js (UI state), useDocStore.js (document data)
-      ├─ pages/                 # UploadPage.jsx, DocumentPage.jsx
-      ├─ components/
-      │  ├─ layout/             # SplitLayout.jsx, PaneHeader.jsx, EdgeTab.jsx, Toolbar.jsx
-      │  ├─ pdf/                # PdfViewer.jsx, PdfPage.jsx, HighlightLayer.jsx, ChunkHitLayer.jsx,
-      │  │                      # SelectionToolbar.jsx, BoxSelectLayer.jsx, ImageRegionLayer.jsx
-      │  ├─ ai/                 # AiPanel.jsx, SegmentItem.jsx, SourceBadge.jsx, SourcePreview.jsx,
-      │  │                      # LevelGoalChips.jsx, AskBar.jsx, WalkthroughControls.jsx
-      │  └─ common/             # BackToWhereIWas.jsx, Spinner.jsx, ErrorBanner.jsx
-      ├─ hooks/                 # useScrollSync.js, useHotkeys.js, useGenerationStream.js, useIsTouch.js
-      └─ lib/                   # geometry.js, pageLayout.js, segmentIndex.js
+      ├─ pages/                     # UploadPage.jsx, DocumentPage.jsx
+      ├─ store/                     # useDocStore.js, useViewStore.js
+      ├─ hooks/                     # useGenerationStream, useScrollSync, useWalkthrough, useHotkeys
+      ├─ lib/                       # geometry, pageLayout, richText, segmentIndex, tagLayout
+      └─ components/
+         ├─ layout/                 # SplitLayout, PaneHeader, Toolbar, EdgeTab
+         ├─ pdf/                    # PdfViewer, PdfPage, ImageViewer, HighlightLayer,
+         │                          # ChunkHitLayer, BoxSelectLayer, DocumentNavigator, SelectionToolbar
+         ├─ ai/                     # AiPanel, SegmentItem, SourceBadge, SourcePreview,
+         │                          # LevelGoalChips, AskBar, WalkthroughControls, GenerationStatus
+         └─ common/                 # BackToWhereIWas, ErrorBanner, Spinner, ThemeToggle, Icons
 ```
 
 ---
 
-## 5. Environment and running locally
+## Getting Started
 
-`.env.example` (copy to `server/.env`; the client only needs `VITE_API_URL`):
+### Prerequisites
+- **Node.js 20+** and **npm**
+- **Docker** (recommended for MongoDB 7) or a local MongoDB 7 instance
+- **LibreOffice (`soffice`)** *(optional — required only for `.pptx`, `.docx`, `.ppt`, `.doc` uploads)*
+- **Google Gemini API Key(s)** *(optional — leave `mock` providers enabled for zero-key offline use)*
 
-```
-PORT=4000
-MONGO_URI=mongodb://localhost:27017/reai
-CLIENT_ORIGIN=http://localhost:5173
-STORAGE_DIR=./storage
-MAX_FILE_MB=25
-MAX_PAGES=300
-GUEST_TTL_DAYS=7
-COOKIE_SECRET=change-me
+### Installation & Setup
 
-LLM_PROVIDER=mock            # mock | anthropic
-LLM_API_KEY=
-LLM_MODEL=                   # model name goes here, never hard-coded in code
-SINGLE_PASS_LIMIT_CHARS=120000
-SECTION_SIZE_CHARS=60000
+```bash
+# 1. Clone the repository
+git clone https://github.com/venkata-kalyan-kundheti/reai.git
+cd reai
 
-VISION_PROVIDER=mock         # mock | gemini
-VISION_API_KEY=
-VISION_MODEL=
-MAX_VISION_PAGES=30
+# 2. Start MongoDB 7
+docker compose up -d
 
-SOFFICE_PATH=soffice         # Later phase
+# 3. Install workspace dependencies (client + server)
+npm install
+
+# 4. Copy the server environment template
+cp server/.env.example server/.env
 ```
 
-Run:
+Choose your AI mode in `server/.env`:
+- **Live Gemini Mode:** Set `COOKIE_SECRET` (32+ chars), `LLM_PROVIDER=gemini`, `VISION_PROVIDER=gemini`, and fill in `LLM_API_KEY` (or comma-separated `LLM_API_KEYS`), `VISION_API_KEY` (or `VISION_API_KEYS`), and optionally `ARROW_API_KEY`.
+- **Zero-Key Offline Mode:** Set `LLM_PROVIDER=mock` and `VISION_PROVIDER=mock` to test the full split-screen UI, ingestion pipeline, highlighting, Select Box, and Tour without external API calls.
+- **Client Configuration:** The Vite client defaults to `http://localhost:4000` (`client/src/api/http.js`). Set `VITE_API_URL` only if serving the API from a different origin.
 
-```
-docker compose up -d         # starts MongoDB
-npm install                  # installs both workspaces
-npm run dev                  # server on :4000, client on :5173
-npm test
-```
-
-`config/env.js` must parse the variables with zod, apply the defaults above, and **exit the process with a clear message** if a required variable is missing or invalid (for example `LLM_PROVIDER=anthropic` but `LLM_API_KEY` empty).
-
----
-## 6. Data model, shared conventions and ID formats
-
-### 6.1 Shared server conventions
-
-- **Error format**: Every error response returns JSON with an `error` object: `{ "error": { "code": string, "message": string, "details": any } }`.
-- **`utils/httpError.js`**:
-```javascript
-export class HttpError extends Error {
-  constructor(status, code, message, details) {
-    super(message);
-    this.status = status;
-    this.code = code;
-    this.details = details;
-  }
-}
-```
-- **`utils/asyncHandler.js`**: Wrap all route handlers so Express catches rejections:
-```javascript
-export const asyncHandler = (fn) => (req, res, next) =>
-  Promise.resolve(fn(req, res, next)).catch(next);
-```
-- **`utils/logger.js`**: Centralized pino logger:
-```javascript
-import pino from 'pino';
-import { env } from '../config/env.js';
-
-export const logger = pino({
-  level: env.NODE_ENV === 'test' ? 'silent' : 'info',
-  transport: env.NODE_ENV === 'development' ? { target: 'pino-pretty', options: { colorize: true } } : undefined,
-});
-```
-- **`middleware/errorHandler.js`**:
-```javascript
-import { ZodError } from 'zod';
-import multer from 'multer';
-import { HttpError } from '../utils/httpError.js';
-import { logger } from '../utils/logger.js';
-
-export function notFound(req, res) {
-  res.status(404).json({
-    error: { code: 'NOT_FOUND', message: `Route ${req.method} ${req.originalUrl} not found` },
-  });
-}
-
-export function errorHandler(err, req, res, next) {
-  if (res.headersSent) return next(err);
-
-  if (err instanceof ZodError) {
-    return res.status(400).json({
-      error: { code: 'VALIDATION_ERROR', message: 'Invalid input', details: err.flatten() },
-    });
-  }
-
-  if (err instanceof multer.MulterError) {
-    const code = err.code === 'LIMIT_FILE_SIZE' ? 'FILE_TOO_LARGE' : 'UPLOAD_ERROR';
-    return res.status(400).json({
-      error: { code, message: err.message },
-    });
-  }
-
-  if (err instanceof HttpError) {
-    return res.status(err.status).json({
-      error: { code: err.code, message: err.message, details: err.details },
-    });
-  }
-
-  logger.error({ err, path: req.originalUrl }, 'Unhandled server error');
-  res.status(500).json({
-    error: { code: 'INTERNAL_ERROR', message: 'An unexpected internal error occurred' },
-  });
-}
-```
-- **`middleware/guestAuth.js`**: Signed cookie `reai_guest` (7-day TTL):
-```javascript
-import crypto from 'node:crypto';
-import { env } from '../config/env.js';
-
-export function guestAuth(req, res, next) {
-  let id = req.signedCookies?.reai_guest;
-  if (!id) {
-    id = crypto.randomUUID();
-    res.cookie('reai_guest', id, {
-      httpOnly: true,
-      signed: true,
-      sameSite: 'lax',
-      secure: env.NODE_ENV === 'production',
-      maxAge: env.GUEST_TTL_DAYS * 24 * 60 * 60 * 1000,
-    });
-  }
-  req.guestId = id;
-  next();
-}
+```bash
+# 5. Start Express (:4000) and Vite (:5173) concurrently
+npm run dev
 ```
 
-### 6.2 ID formats (`utils/ids.js`)
+Visit **[http://localhost:5173](http://localhost:5173)**—guest sessions start immediately via signed cookies (`7-day` retention), with optional sign-up to extend workspace retention to `365 days`.
 
-All IDs are generated **only** in `server/src/utils/ids.js`:
-```javascript
-export const chunkId = (page, index) => 'c_' + page + '_' + index; // page 1-based, index 0-based
-export const regionId = (page, index) => 'r_' + page + '_' + index; // image region
-export const segmentId = (order) => 's_' + order; // 0-based sequence
-export const followupId = () => 'f_' + crypto.randomUUID().slice(0, 8);
-export const followupSegmentId = (fId, order) => 'fs_' + fId + '_' + order;
-export const SOURCE_ID_RE = /^[cr]_[0-9]+_[0-9]+$/;
-```
+### Key Environment Variables (`server/.env`)
 
-Document IDs are standard MongoDB ObjectIds. Always validate with `mongoose.isValidObjectId(id)` and return `404 DOCUMENT_NOT_FOUND` on invalid IDs.
+| Variable | Default | Description |
+|---|---|---|
+| `PORT` / `MONGO_URI` / `CLIENT_ORIGIN` | `4000` / `mongodb://localhost:27017/reai` / `http://localhost:5173` | HTTP port, database URI, allowed frontend origin |
+| `COOKIE_SECRET` | *(required)* | Secret for signing `reai_guest` and `reai_user` cookies |
+| `MAX_FILE_MB` / `MAX_PAGES` / `GUEST_TTL_DAYS` | `25` / `300` / `7` | Upload size/page caps and guest TTL |
+| `LLM_PROVIDER` / `LLM_API_KEY` / `LLM_API_KEYS` | `mock` | `mock` \| `gemini` \| `anthropic` and primary/pooled API keys |
+| `LLM_MODEL` / `LLM_FALLBACK_MODEL` | `gemini-3.8-flash` | Primary generation model and optional dedicated fallback model |
+| `LLM_RPM` / `LLM_TPM` / `LLM_MAX_CONCURRENT` | `8` / `200000` / `2` | Per-(key, model) scheduler admission limits |
+| `SINGLE_PASS_LIMIT_CHARS` / `SECTION_SIZE_CHARS` | `40000` / `24000` | Threshold for multi-section chunking & target section size |
+| `VISION_PROVIDER` / `VISION_API_KEY` / `VISION_API_KEYS` | `mock` | `mock` \| `gemini` and parallel Vision worker key pool |
+| `VISION_THINKING_BUDGET` / `VISION_REFINE` / `VISION_DENSE_RETRY` | `1024` / `true` / `true` | Spatial reasoning tokens, pixel Ink-Snapping, and `2×2` dense tiling |
+| `ARROW_API_KEY` / `ARROW_API_KEYS` / `ARROW_MODEL` | — | Dedicated key pool & model for Stage B `[idx]` arrow & shape analysis |
+| `EMBEDDING_MODEL` / `LLM_VERIFY_CITATIONS` | `text-embedding-004` / `true` | Dense retrieval model and suspect-segment verification toggle |
+| `SOFFICE_PATH` | `soffice` | Path to headless LibreOffice executable |
 
-### 6.3 Data models (Mongoose)
+### Keyboard Shortcuts
 
-#### `models/Document.js`
-- `ownerGuestId`: String, required, indexed
-- `originalName`: String, required, maxlength: 200
-- `mimeType`: String, default: 'application/pdf'
-- `sizeBytes`: Number, required
-- `storageKey`: String, required (e.g., `<documentId>/original.pdf`)
-- `fileHash`: String, sha256 hex, indexed
-- `status`: String enum `['uploaded', 'parsing', 'ready', 'failed']`, default `uploaded`, indexed
-- `errorCode`, `errorMessage`: String (set on failure)
-- `pageCount`: Number
-- `pages`: Array of `{ number, width, height, rotation, charCount }`
-- `totalChars`: Number
-- `expiresAt`: Date, indexed (now plus `GUEST_TTL_DAYS`)
-- `timestamps`: true
-
-#### `models/Chunk.js`
-- `documentId`: ObjectId, ref Document, required, indexed
-- `chunkId`: String, required (e.g., `c_1_0`)
-- `page`: Number, 1-based
-- `order`: Number, global sequence 0, 1, 2...
-- `type`: String enum `['heading', 'paragraph', 'list_item', 'caption', 'image_region']`
-- `text`: String, normalized text
-- `rects`: Array of `{ x, y, w, h }` normalized coordinates in $[0, 1]$
-- `bbox`: Union `{ x, y, w, h }`
-- `fontSize`: Average font size in points
-- `column`: 0 (single), 1 (left), 2 (right)
-- Indexes: `{ documentId: 1, chunkId: 1 }` (unique), `{ documentId: 1, order: 1 }`
-
-#### `models/Generation.js`
-- `documentId`: ObjectId, ref Document, required, indexed
-- `ownerGuestId`: String, required
-- `level`: `beginner` | `medium` | `experienced`
-- `goal`: `exam` | `presentation` | `understanding`
-- `question`: String (default `Explain this document`)
-- `cacheKey`: `${level}:${goal}:${question}`
-- `status`: `pending` | `streaming` | `done` | `failed`
-- `segments`: Array of `{ segmentId, order, type, depth, text, sources, confidence }`
-- `followups`: Array of `{ followupId, kind, anchorSegmentId, selectionText, selectionRect, question, answerSegments, createdAt }`
-- Index: `{ documentId: 1, cacheKey: 1 }` (unique cache)
+| Key | Action |
+|---|---|
+| `j` / `k` | Navigate to next / previous AI segment |
+| `p` | Pin or unpin the active source highlight |
+| `+` / `-` | Zoom document or diagram in / out |
+| `Escape` | Clear active highlight, selection box, or drawing mode |
 
 ---
 
-## 7. Ingestion pipeline & geometry contract
+## API Reference
 
-### 7.1 Geometry contract (`normalizeRect.js`)
+### Endpoints
 
-All geometry uses normalized rects: `{ x, y, w, h }` in $[0, 1]$, origin top-left, pointing right and down.
-
-```javascript
-export const clamp01 = (n) => Math.min(1, Math.max(0, n));
-
-export function multiply(m1, m2) {
-  return [
-    m1[0] * m2[0] + m1[2] * m2[1],
-    m1[1] * m2[0] + m1[3] * m2[1],
-    m1[0] * m2[2] + m1[2] * m2[3],
-    m1[1] * m2[2] + m1[3] * m2[3],
-    m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
-    m1[1] * m2[4] + m1[3] * m2[5] + m1[5],
-  ];
-}
-
-export function normRect(minX, minY, maxX, maxY, pageW, pageH) {
-  const x = clamp01(minX / pageW);
-  const y = clamp01(minY / pageH);
-  const x2 = clamp01(maxX / pageW);
-  const y2 = clamp01(maxY / pageH);
-  return { x, y, w: Math.max(0, x2 - x), h: Math.max(0, y2 - y) };
-}
-
-export const isValidRect = (r) =>
-  r && [r.x, r.y, r.w, r.h].every(Number.isFinite) && r.w > 0 && r.h > 0;
-
-export function textItemToRect(item, viewport) {
-  if (!item || !Array.isArray(item.transform) || !Number.isFinite(item.width)) return null;
-  const tx = multiply(viewport.transform, item.transform);
-  const fontH = Math.hypot(tx[2], tx[3]);
-  const len = Math.hypot(tx[0], tx[1]);
-  if (!fontH || !len) return null;
-  const dx = (tx[0] / len) * item.width;
-  const dy = (tx[1] / len) * item.width;
-  const ox = tx[4];
-  const oy = tx[5];
-  const xs = [ox, ox + dx, ox + tx[2], ox + dx + tx[2]];
-  const ys = [oy, oy + dy, oy + tx[3], oy + dy + tx[3]];
-  const pad = fontH * 0.1;
-  const r = normRect(
-    Math.min(...xs) - pad,
-    Math.min(...ys) - pad,
-    Math.max(...xs) + pad,
-    Math.max(...ys) + pad,
-    viewport.width,
-    viewport.height
-  );
-  return isValidRect(r) ? r : null;
-}
-
-export function unionRects(rects) {
-  const list = rects.filter(isValidRect);
-  if (!list.length) return null;
-  const x = Math.min(...list.map((r) => r.x));
-  const y = Math.min(...list.map((r) => r.y));
-  const x2 = Math.max(...list.map((r) => r.x + r.w));
-  const y2 = Math.max(...list.map((r) => r.y + r.h));
-  return { x, y, w: x2 - x, h: y2 - y };
-}
-
-export function verticalOverlap(a, b) {
-  const top = Math.max(a.y, b.y);
-  const bottom = Math.min(a.y + a.h, b.y + b.h);
-  const overlap = Math.max(0, bottom - top);
-  return overlap / Math.min(a.h, b.h);
-}
-
-export function isHorizontalItem(item, viewport) {
-  if (!item || !Array.isArray(item.transform)) return false;
-  const tx = multiply(viewport.transform, item.transform);
-  return Math.abs(tx[1]) <= Math.abs(tx[0]) * 0.3;
-}
-```
-
-### 7.2 Ingestion stages (`pipeline.js`)
-
-1. **Upload handling** (`upload.js`): Multer diskStorage to temp folder, checks `%PDF-` magic header bytes, computes SHA-256 for instant deduplication.
-2. **Text extraction** (`extractText.js`): Uses `pdfjs-dist/legacy/build/pdf.mjs` to extract text items and dimensions.
-3. **Line grouping** (`buildChunks.js`): Items with $\ge 50\%$ vertical overlap merge into lines; gaps $> 2.5\times$ font size split columns.
-4. **Furniture detection** (`detectFurniture.js`): Detects and strips repeated headers, footers, and page numbers.
-5. **Column ordering** (`detectColumns.js`): Identifies vertical gutters and sets 2-column reading order.
-6. **Block & chunk creation** (`buildChunks.js`): Joins lines into paragraphs, headings, list items, and captions, enforcing `MAX_CHUNK_CHARS = 1200`.
-
----
-
-## 8. API contract
-
-| Method | Endpoint | Description | Status Codes |
+| Method | Path | Description | Status Codes |
 |---|---|---|---|
-| `GET` | `/api/health` | Health check | 200 |
-| `POST` | `/api/documents` | Upload PDF file (multipart form `file`) | 202 (accepted), 200 (reused), 400, 415 |
-| `GET` | `/api/documents/:id` | Poll document parsing status & metadata | 200, 404 |
-| `GET` | `/api/documents/:id/chunks` | Retrieve extracted chunks with coordinates | 200, 404, 409 (not ready) |
-| `GET` | `/api/documents/:id/file` | Stream original PDF file for viewer | 200, 404 |
-| `DELETE` | `/api/documents/:id` | Cascade delete document, chunks & files | 200, 404 |
-| `POST` | `/api/generations` | Start or retrieve cached AI generation | 200 (cached), 202 (started), 400, 404 |
-| `GET` | `/api/generations/:id` | Fetch generation status & completed segments | 200, 404 |
-| `GET` | `/api/generations/:id/stream` | SSE endpoint for real-time segment streaming | 200 (text/event-stream), 404 |
-| `POST` | `/api/generations/:id/ask` | Select-to-ask follow-up question | 200, 400, 404 |
-| `POST` | `/api/generations/:id/simplify` | "I didn't get this" simplification follow-up | 200, 400, 404 |
+| `GET` | `/api/health` | Basic liveness check | `200` |
+| `GET` | `/api/health/llm` | Scheduler queues, RPM/TPM stats, cooldowns (non-production) | `200`, `404` |
+| `GET` | `/api/auth/me` | Current user session or `{ user: null }` | `200` |
+| `POST` | `/api/auth/register` | Create account & migrate guest documents (365-day TTL) | `201`, `400`, `409` |
+| `POST` | `/api/auth/login` / `logout` | Authenticate or clear `reai_user` cookie | `200`, `401` |
+| `GET` | `/api/documents` | List non-expired documents + latest generation summary | `200` |
+| `POST` | `/api/documents` | Upload PDF, Office file, or image (`file` multipart field) | `200` (reused), `202`, `400`, `413`, `415`, `422` |
+| `GET` | `/api/documents/:id` | Poll parse & `visionStatus` / `visionProgress` | `200`, `404` |
+| `GET` | `/api/documents/:id/chunks` | Fetch normalized text & `image_region` chunks | `200`, `404`, `409` |
+| `GET` | `/api/documents/:id/file` | Stream original/converted PDF or normalized image | `200`, `403`, `404` |
+| `DELETE` | `/api/documents/:id` | Cascade-delete document, chunks, generations, and disk files | `200`, `404` |
+| `POST` | `/api/generations` | Start, retrieve cached (`level:goal:question`), or resume generation | `200` (cached), `202`, `400`, `404`, `409` |
+| `GET` | `/api/generations/:id` | Retrieve generation segments & document follow-ups | `200`, `404` |
+| `GET` | `/api/generations/:id/stream` | SSE stream (`meta`, `progress`, `notice`, `segment`, `done`, `error`) | `200`, `404` |
+| `POST` | `/api/generations/:id/ask` | Submit text or `selectionRect` query (`Queries` tab) | `200`, `400`, `404`, `504` |
+| `POST` | `/api/generations/:id/simplify` | Request `"I didn't get this"` simplification (max 3 per segment) | `200`, `404`, `409` |
+
+### Data Contracts & Deterministic IDs
+- **ID Conventions (`server/src/utils/ids.js`):** Text chunks `c_<page>_<index>`, diagram regions `r_<page>_<index>`, explanation segments `s_<order>`, follow-up groups `f_<uuid8>`, follow-up segments `fs_<fId>_<order>`.
+- **Normalized Geometry:** All boxes (`{ x, y, w, h }`) and polygon vertices (`[{ x, y }]`) reside in `[0, 1]^2` from top-left origin.
+- **Collections (`server/src/models/`):**
+  - `Document`: Ownership, `kind` (`pdf` | `image`), `sourceFormat`, SHA-256 `fileHash`, page dimensions, `visionStatus` / `visionProgress`, `expiresAt`.
+  - `Chunk`: `chunkId`, `type` (`heading` | `paragraph` | `list_item` | `caption` | `table` | `image_region`), `rects`, `bbox`, diagram topology (`parentRegionId`, `regionSeq`, `regionFromId`, `regionToId`, `regionNextIds`, `regionPolygon`, `regionPathType`), and hidden `embedding` (`[Number]`, `select: false`).
+  - `Generation`: Unique `(documentId, cacheKey)`, `segments`, `followups`, `progress`, `usage`, and resumable error state.
+  - `User`: Email, name, `scrypt`-salted password hash.
 
 ---
 
-## 9. AI generation layer
+## Testing & Benchmarks
 
-1. **Provider abstraction** (`services/llm/index.js`):
-   - `mockProvider.js`: Produces realistic, deterministic NDJSON streaming explanations without requiring API keys.
-   - `anthropicProvider.js`: Streams Claude 3.5 Sonnet responses.
-2. **NDJSON streaming parser** (`ndjsonParser.js`): Buffers incoming tokens, parses valid line-by-line segment JSON, and verifies cited chunk IDs against database.
-3. **Confidence engine** (`confidence.js`): Measures vocabulary overlap between segment text and cited source chunks. Segments with weak citations flag as `'low'` confidence and render with dashed borders.
-4. **Large document sectioning** (`sectioning.js`): Automatically breaks documents exceeding 120,000 characters into coherent sections.
-5. **SSE stream runner** (`runner.js`): Manages in-memory pub/sub broadcasting `meta`, `segment`, and `done` events with replay for newly attached clients.
+### Automated Test Suites
+Both workspaces use Vitest (`server/vitest.config.js` forces mock providers so tests never spend API quota):
 
----
+```bash
+# Run full monorepo suite (server + client)
+npm test
 
-## 10. Follow-ups (Select-to-Ask & Simplify)
+# Run individually
+npm run test -w server
+npm run test -w client
 
-- **Select-to-Ask (`POST /api/generations/:id/ask`)**:
-  Users select text or draw a bounding box over the PDF. Chunks intersecting the selection are extracted and sent to the LLM for targeted answers.
-- **Simplify ("I didn't get this") (`POST /api/generations/:id/simplify`)**:
-  Users click on any segment they find difficult. The LLM re-explains the underlying cited source using simpler vocabulary and intuitive analogies.
+# Production frontend bundle check
+npm run build -w client
+```
 
----
+- **Unit Tests:** **220 unit tests passing across 39 test files** (`173` server tests across `24` files + `47` client tests across `15` files).
+- **Integration Suite:** `server/src/e2e.test.js` covers 10 end-to-end PDF and image upload/generation flows against a live MongoDB instance (`MONGO_URI`).
 
-## 11. Vision and image regions (Phase 5)
+### Measured Box-Accuracy Benchmarks
+- **PDF Font-Metric Alignment (`pdfBoxAccuracy.test.js`):** Median IoU against rendered pixels improved from `0.54` (baseline-to-em) to **`>= 0.85`** across multi-font pages.
+- **Pixel Ink-Snapping (`refine.test.js`):** On synthetic ground-truth diagrams with 15%-perturbed bounding boxes, pixel refinement achieves **`> 0.90` median IoU** on filled and outline-only diagrams, **`> 0.88` median IoU** on dark-theme diagrams, and significant IoU gains even at 25% perturbation—while leaving already-accurate boxes intact.
 
-Supports diagram and figure detection with normalized bounding boxes, stored as `type: 'image_region'` chunks with automated captions.
+### Visual Accuracy Debugger
+Render raw vision-model boxes (dashed red) overlaid against Ink-Snapped & arrow-traced polygons/polylines (solid green) on any local image or PDF page:
 
----
+```bash
+npm run vision:debug -w server -- "C:\path\to\diagram.png"
+npm run vision:debug -w server -- "C:\path\to\paper.pdf" --page 3
+npm run vision:debug -w server -- "C:\path\to\diagram.png" --no-refine
+```
 
-## 12. Client architecture
-
-- **State management** (`Zustand`):
-  - `useDocStore.js`: Document metadata, chunk map, generation data, followups.
-  - `useViewStore.js`: Active/hovered segment, pinned chunk, page, zoom, split pane orientation, history stack.
-- **Client geometry** (`client/src/lib/geometry.js`): Converts between normalized $[0, 1]$ coordinates and viewport DOM pixels.
-- **Keyboard shortcuts**:
-  - `j` / `k`: Next / previous AI explanation segment
-  - `p`: Pin/unpin active source highlight
-  - `Escape`: Clear active highlight and selection box
-  - `+` / `-`: Zoom in / zoom out
-
----
-
-## 13. Client components
-
-- `SplitLayout.jsx`: Responsive two-pane resizable layout (`react-resizable-panels`) with collapse and side-swap.
-- `PdfViewer.jsx` & `PdfPage.jsx`: Renders crisp vector PDF text and canvas layers (`react-pdf`).
-- `HighlightLayer.jsx`: Interactive SVG overlay boxes (solid yellow for active, blue for pinned, dashed orange for low confidence).
-- `ChunkHitLayer.jsx`: Transparent clickable hit-boxes over text chunks to trigger reverse scroll to AI segments.
-- `AiPanel.jsx` & `SegmentItem.jsx`: Formatted explanation segments with interactive citation badges `[p.1 #0]`.
-- `SourceBadge.jsx` & `SourcePreview.jsx`: Hoverable citation tags with floating snippet previews.
-- `BackToWhereIWas.jsx`: One-click button to return to previous reading position.
-
----
-
-## 14. Edge cases & maintenance
-
-- Auto-restarts cleanup interrupted documents with `SERVER_RESTARTED`.
-- Hourly cron deletes expired guest files and records.
-- Path traversal protection in local disk storage.
-- Scanned documents detected and flagged with `NO_TEXT_LAYER`.
-
----
-
-## 15. Build order with "Done when" checks
-
-All 15 steps are fully verified and passing:
-- **Server unit tests**: `npm test -w server` (13/13 passing)
-- **Client unit tests**: `npm test -w client` (4/4 passing)
-- **Client production build**: `npm run build -w client` (built in 1.18s)
-- **Full monorepo test**: `npm test` (17/17 passing)
-
----
-
-## 16. Gemini traffic control (rate limits, timeouts, retries)
-
-All Gemini calls (explanations, Ask, "I didn't get this", diagram analysis) go through one controller in
-`server/src/services/llm/`:
-
-| Piece | File | What it guarantees |
-|---|---|---|
-| Scheduler | `gemini/scheduler.js` | Per-model requests/min, tokens/min and concurrency limits; priority queue (Ask/simplify > explanation > diagram analysis); pauses on a 429 and then runs ~40% slower for 5 minutes; daily-quota block that fails fast |
-| Provider | `geminiProvider.js` | First-token, idle and hard timeouts; retries 429/503/timeouts/network with backoff + jitter (honours Google's `retryDelay`); automatic switch to `LLM_FALLBACK_MODEL`; reports `finishReason` |
-| Errors | `errors.js` | One `LlmError` type with `code`, `retryable`, `retryAfterMs`, `partial` |
-| Section runner | `generation/sectionRunner.js` | Continues after `MAX_TOKENS` or a dropped stream, drops repeated segments, retries an empty answer once |
-| Orchestrator | `generation/generate.js` | Saves progress per section, resumes after any failure/restart, pauses (resumable) when the user switches Level/Goal |
-
-**Set your real limits.** Defaults are conservative free-tier numbers (`LLM_RPM=8`, `LLM_TPM=200000`,
-`LLM_MAX_CONCURRENT=2`). Look up your actual limits in Google AI Studio and put them in `server/.env`.
-`GET /api/health/llm` (not in production) shows queue length, requests/tokens used this minute and cooldowns.
-
-**Context.** Each section prompt carries the document outline and the tail of the previous section; Ask / simplify
-build their evidence from the selected region, the cited chunks, their neighbours, the nearest heading and a
-keyword (BM25) search - never "the first 10 chunks".
-
-**Failure behaviour the user sees:** a one-line status bar ("Writing section 2 of 5", "AI is busy, retrying in 12s"),
-and on failure a **Resume** button that keeps everything already written.
-
-## 17. Diagrams and workflows (phase 5)
-
-After a PDF becomes ready, a background pass (`ingest/visionPass.js`) finds figure pages (images / many vector paths),
-renders them with `@napi-rs/canvas`, asks the vision model for the labelled parts and stores them as
-`image_region` chunks (`r_<page>_<n>`) that behave exactly like text chunks (hover, click, highlight).
-Steps of a flow that cite regions get a **Play** walkthrough in the AI panel. Set `VISION_PROVIDER=gemini` to use the
-real model; `mock` uses a text-label heuristic for demos.
-
-## 18. Image uploads (screenshots, workflows, whiteboard photos)
-
-PNG, JPG, WebP and GIF (first frame) can be uploaded like a PDF. An image becomes a **one-page document** (`Document.kind = 'image'`),
-so highlighting, linking, generation, Ask and the Play walkthrough reuse the same normalized 0-1 coordinates.
-
-Pipeline (`server/src/services/ingest/imagePipeline.js`):
-1. **Validate by content** (`utils/fileType.js`): magic bytes, header-only size check (rejects > 50 megapixels and < 32 px). HEIC/AVIF/SVG get a specific "export it as PNG/JPG" message.
-2. **Normalise** (`imagePrep.js`): EXIF rotation applied, transparency flattened onto white, longest side capped at 2000 px, re-encoded (PNG for screenshots/diagrams, JPEG for photos). Only this copy is kept: it is what the user sees *and* what the model sees.
-3. **Read** (`vision/geminiProvider.js#analyzeImage`): one call returns text blocks (reading order) and diagram parts. Very tall/wide images are read in up to 5 overlapping slices and merged (`imageTiles.js`).
-4. **Store**: text blocks become `c_1_n` chunks, diagram parts become `r_1_n` chunks (with step order from arrows, and a `low` confidence flag the UI draws dashed).
-
-Quality helpers shared with PDFs (`vision/regions.js`): step order derived from arrows when the model gave no numbers; boxes whose label text sits outside them are moved onto the text layer's position (PDF only).
-
-Viewer: `client/src/components/pdf/ImageViewer.jsx` (same overlay layers; draw-a-box replaces text selection). While a part is active the rest of the image dims.
-`VISION_PROVIDER=mock` finds filled shapes by colour for demos; it cannot read text.
-
-## 19. Box accuracy
-
-| Problem | Fix | Where |
-|---|---|---|
-| PDF text highlights sat on the wrong band of each line (box ran from the baseline up a full em) | Box now spans the font's real descent to ascent line (pdf.js `styles[font]`). Measured against the rendered pixels: typical overlap 0.54 -> 0.91 | `ingest/normalizeRect.js` |
-| Vision-model boxes are a few % off (loose, shifted) | **Ink snapping**: look at the real pixels around each box and move it onto the shape (solid = ink + enclosed holes, arrows eroded away so touching boxes separate) or text (union of ink components). Only accepted when it clearly is the same object (IoU >= 0.3, similar size), otherwise the model's box is kept | `vision/refine.js` (used by `imagePipeline.js` and `visionPass.js`) |
-| Model was told to skip reasoning (`thinkingBudget: 0`), which hurts spatial output | Vision calls use `VISION_THINKING_BUDGET` (default 1024) and `MEDIA_RESOLUTION_HIGH`; unsupported options are dropped automatically | `vision/geminiProvider.js`, `llm/geminiProvider.js` |
-| Vague box definition | Prompt states the coordinate system and "tightly enclose the whole object incl. its outline" | `vision/geminiProvider.js` |
-| Dense images / small text | If the first pass found many parts or many unsure ones, the image is re-read as a 2x2 grid of overlapping tiles | `ingest/imagePipeline.js` |
-
-**Measured on synthetic diagrams with known ground truth** (`vision/refine.test.js`): model boxes 15% off -> median overlap with the true shape 0.75 -> 0.93; 25% off: 0.62 -> 0.93.
-
-**See it on your own files:** `npm run vision:debug -- "C:\path\to\file.png"` (or a PDF, optionally `--page 3`) writes `server/debug/<name>.png`
-with the model's raw boxes (red dashed) and the corrected boxes (green), plus a JSON report. Use `--no-refine` to see only the model's boxes.
+Outputs `server/debug/<name>.png` and a per-region IoU JSON report in `server/debug/<name>.json`.
