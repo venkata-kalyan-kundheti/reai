@@ -5,6 +5,7 @@ import { render, screen, fireEvent, cleanup } from '@testing-library/react';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import { DocumentPage } from './DocumentPage.jsx';
 import * as documentsApi from '../api/documents.js';
+import { getApiBase } from '../api/http.js';
 import * as generationsApi from '../api/generations.js';
 import { useDocStore } from '../store/useDocStore.js';
 import { useViewStore } from '../store/useViewStore.js';
@@ -163,6 +164,39 @@ describe('DocumentPage hook stability across loading -> ready transition', () =>
     expect(useViewStore.getState().activeSegmentId).toBeNull();
     expect(useViewStore.getState().pinnedSourceId).toBeNull();
     expect(useViewStore.getState().activePage).toBe(1);
+  });
+
+  it('retries transient network errors in fetchDocumentFile without retrying permanent 4xx errors', async () => {
+    const okRes = { ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(4) };
+    global.fetch = vi
+      .fn()
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce(okRes);
+
+    const res = await documentsApi.fetchDocumentFile('doc1', { retries: 2, retryDelayMs: 5 });
+    expect(res).toBe(okRes);
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 404,
+      json: async () => ({ error: { message: 'Document missing' } }),
+    });
+    await expect(documentsApi.fetchDocumentFile('missing', { retries: 2, retryDelayMs: 5 })).rejects.toThrow(
+      'Document missing'
+    );
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('derives API base URL from the active LAN/localhost browser hostname', () => {
+    expect(getApiBase()).toBe('http://localhost:4000');
+    vi.stubGlobal('location', { protocol: 'http:', hostname: '10.130.245.156' });
+    try {
+      expect(getApiBase()).toBe('http://10.130.245.156:4000');
+      expect(documentsApi.getDocumentPdfUrl('doc1')).toBe('http://10.130.245.156:4000/api/documents/doc1/file');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

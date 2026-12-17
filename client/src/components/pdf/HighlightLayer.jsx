@@ -1,7 +1,7 @@
 import React, { useId, useMemo } from 'react';
 import { useDocStore } from '../../store/useDocStore.js';
 import { useViewStore } from '../../store/useViewStore.js';
-import { normToPx, polyToSvgPoints, polylineToSvgPath, polyToSvgPath } from '../../lib/geometry.js';
+import { normToPx, polyToSvgPoints, polylineToSvgPath, boxIou, closestOnPolyline, slicePolyline, isDiagonalTwoPoint } from '../../lib/geometry.js';
 import { findSegmentById } from '../../lib/segmentIndex.js';
 import { layoutTagPills } from '../../lib/tagLayout.js';
 import { CrosshairIcon } from '../common/Icons.jsx';
@@ -20,61 +20,6 @@ function polylineMidAnchor(poly, pageWidth, pageHeight) {
   const mx = ((a.x + b.x) / 2) * pageWidth;
   const my = ((a.y + b.y) / 2) * pageHeight;
   return { left: mx - 6, top: my - 6, width: 12, height: 12 };
-}
-
-function distPtToSegNorm(pt, a, b) {
-  const dx = b.x - a.x;
-  const dy = b.y - a.y;
-  const lenSq = dx * dx + dy * dy;
-  if (lenSq <= 1e-9) return { dist: Math.hypot(pt.x - a.x, pt.y - a.y), t: 0, proj: { x: a.x, y: a.y } };
-  const t = Math.max(0, Math.min(1, ((pt.x - a.x) * dx + (pt.y - a.y) * dy) / lenSq));
-  const proj = { x: a.x + t * dx, y: a.y + t * dy };
-  return { dist: Math.hypot(pt.x - proj.x, pt.y - proj.y), t, proj };
-}
-
-function closestOnPolyNorm(pt, poly) {
-  let best = { dist: Infinity, segIdx: 0, t: 0, proj: pt };
-  for (let i = 0; i < poly.length - 1; i++) {
-    const m = distPtToSegNorm(pt, poly[i], poly[i + 1]);
-    if (m.dist < best.dist) best = { ...m, segIdx: i };
-  }
-  return best;
-}
-
-function slicePolyNorm(poly, m0, m1) {
-  const posA = m0.segIdx + m0.t;
-  const posB = m1.segIdx + m1.t;
-  const pts = [m0.proj];
-  if (posA <= posB) {
-    for (let i = m0.segIdx + 1; i <= m1.segIdx; i++) pts.push(poly[i]);
-  } else {
-    for (let i = m0.segIdx; i >= m1.segIdx + 1; i--) pts.push(poly[i]);
-  }
-  pts.push(m1.proj);
-  const dedup = [];
-  for (const p of pts) {
-    const prev = dedup.at(-1);
-    if (!prev || Math.hypot(p.x - prev.x, p.y - prev.y) > 0.002) dedup.push(p);
-  }
-  return dedup;
-}
-
-function isDiagonalTwoPt(poly) {
-  return (
-    Array.isArray(poly) &&
-    poly.length === 2 &&
-    Math.abs(poly[1].x - poly[0].x) > 0.025 &&
-    Math.abs(poly[1].y - poly[0].y) > 0.025
-  );
-}
-
-function normBoxIou(a, b) {
-  if (!a || !b) return 0;
-  const ix = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x));
-  const iy = Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
-  const inter = ix * iy;
-  const union = a.w * a.h + b.w * b.h - inter;
-  return union > 0 ? inter / union : 0;
 }
 
 function renderPolylineHighlight(chunk, className, key, pageWidth, pageHeight, animated, overridePolygon = null) {
@@ -169,13 +114,13 @@ export function HighlightLayer({ pageNumber, pageWidth, pageHeight }) {
   let hasAnySpotlightTarget = false;
 
   const findCoveringCurve = (chunk) => {
-    if (!isDiagonalTwoPt(chunk?.regionPolygon) || !pageCurves.length) return null;
+    if (!isDiagonalTwoPoint(chunk?.regionPolygon) || !pageCurves.length) return null;
     const p0 = chunk.regionPolygon[0];
     const p1 = chunk.regionPolygon[1];
     for (const curve of pageCurves) {
       if (curve.chunkId === chunk.chunkId) continue;
-      const m0 = closestOnPolyNorm(p0, curve.regionPolygon);
-      const m1 = closestOnPolyNorm(p1, curve.regionPolygon);
+      const m0 = closestOnPolyline(p0, curve.regionPolygon);
+      const m1 = closestOnPolyline(p1, curve.regionPolygon);
       if (m0.dist <= 0.065 && m1.dist <= 0.065) {
         return { curve, m0, m1 };
       }
@@ -189,7 +134,7 @@ export function HighlightLayer({ pageNumber, pageWidth, pageHeight }) {
     if (queuedChunkIds.has(match.curve.chunkId)) {
       return { poly: chunk.regionPolygon, coveredByDrawnCurve: true };
     }
-    const sliced = slicePolyNorm(match.curve.regionPolygon, match.m0, match.m1);
+    const sliced = slicePolyline(match.curve.regionPolygon, match.m0, match.m1);
     return {
       poly: sliced.length >= 3 ? sliced : chunk.regionPolygon,
       coveredByDrawnCurve: false,
@@ -277,7 +222,7 @@ export function HighlightLayer({ pageNumber, pageWidth, pageHeight }) {
       const p1 = poly.at(-1);
       const isDup = drawnPolylines.some((prev) => {
         if (prev.label !== lbl) return false;
-        if (normBoxIou(prev.bbox, chunk.bbox) > 0.7) return true;
+        if (boxIou(prev.bbox, chunk.bbox) > 0.7) return true;
         if (!p0 || !p1 || !prev.p0 || !prev.p1) return false;
         return (
           (Math.hypot(p0.x - prev.p0.x, p0.y - prev.p0.y) < 0.04 && Math.hypot(p1.x - prev.p1.x, p1.y - prev.p1.y) < 0.04) ||
@@ -288,7 +233,7 @@ export function HighlightLayer({ pageNumber, pageWidth, pageHeight }) {
       return isDup;
     }
     const isDup = drawnNonEdgeRegions.some(
-      (prev) => prev.label === lbl && normBoxIou(prev.bbox, chunk.bbox) > 0.42
+      (prev) => prev.label === lbl && boxIou(prev.bbox, chunk.bbox) > 0.42
     );
     if (!isDup) drawnNonEdgeRegions.push({ label: lbl, bbox: chunk.bbox });
     return isDup;

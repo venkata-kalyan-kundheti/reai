@@ -119,10 +119,62 @@ export function polylineToSvgPath(polyline, pageW, pageH) {
   return d;
 }
 
-/** Convert normalized polygon [{x, y}] to a closed SVG path string */
-export function polyToSvgPath(polygon, pageW, pageH) {
-  if (!polygon?.length || polygon.length < 3) return '';
-  const pts = polygon.map(p => ({ x: p.x * pageW, y: p.y * pageH }));
-  return `M${pts.map(p => `${p.x} ${p.y}`).join('L')}Z`;
+/** Intersection-over-Union for two normalized {x, y, w, h} bounding boxes. */
+export function boxIou(a, b) {
+  if (!a || !b) return 0;
+  const ix = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x));
+  const iy = Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+  const inter = ix * iy;
+  const union = a.w * a.h + b.w * b.h - inter;
+  return union > 0 ? inter / union : 0;
+}
+
+function distPtToSegment(pt, a, b) {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq <= 1e-9) return { dist: Math.hypot(pt.x - a.x, pt.y - a.y), t: 0, proj: { x: a.x, y: a.y } };
+  const t = Math.max(0, Math.min(1, ((pt.x - a.x) * dx + (pt.y - a.y) * dy) / lenSq));
+  const proj = { x: a.x + t * dx, y: a.y + t * dy };
+  return { dist: Math.hypot(pt.x - proj.x, pt.y - proj.y), t, proj };
+}
+
+/** Find the nearest projection of `pt` onto a normalized polyline. */
+export function closestOnPolyline(pt, poly) {
+  let best = { dist: Infinity, segIdx: 0, t: 0, proj: pt };
+  for (let i = 0; i < poly.length - 1; i++) {
+    const m = distPtToSegment(pt, poly[i], poly[i + 1]);
+    if (m.dist < best.dist) best = { ...m, segIdx: i };
+  }
+  return best;
+}
+
+/** Slice the sub-polyline connecting two closestOnPolyline projections. */
+export function slicePolyline(poly, m0, m1) {
+  const posA = m0.segIdx + m0.t;
+  const posB = m1.segIdx + m1.t;
+  const pts = [m0.proj];
+  if (posA <= posB) {
+    for (let i = m0.segIdx + 1; i <= m1.segIdx; i++) pts.push(poly[i]);
+  } else {
+    for (let i = m0.segIdx; i >= m1.segIdx + 1; i--) pts.push(poly[i]);
+  }
+  pts.push(m1.proj);
+  const dedup = [];
+  for (const p of pts) {
+    const prev = dedup.at(-1);
+    if (!prev || Math.hypot(p.x - prev.x, p.y - prev.y) > 0.002) dedup.push(p);
+  }
+  return dedup;
+}
+
+/** True when a polyline is only a coarse 2-point diagonal shortcut. */
+export function isDiagonalTwoPoint(poly) {
+  return (
+    Array.isArray(poly) &&
+    poly.length === 2 &&
+    Math.abs(poly[1].x - poly[0].x) > 0.025 &&
+    Math.abs(poly[1].y - poly[0].y) > 0.025
+  );
 }
 

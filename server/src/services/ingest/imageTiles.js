@@ -1,10 +1,8 @@
-import { iou } from '../vision/regions.js';
+import { iou, containmentRatio, similarLabelText, EDGE_ROLES, CONTAINER_ROLES } from '../vision/regions.js';
 
 const MAX_TILES = 5;
 const OVERLAP = 0.12;
 const TALL_RATIO = 2.2;
-const CONTAINER_ROLES = new Set(['container', 'stage', 'diagram', 'table']);
-const EDGE_ROLES = new Set(['edge', 'bus', 'control_signal']);
 
 function roleGroup(item) {
   const role = String(item?.role || '');
@@ -12,13 +10,6 @@ function roleGroup(item) {
   if (EDGE_ROLES.has(role) || st === 'arrow') return 'edge';
   if (CONTAINER_ROLES.has(role)) return 'container';
   return 'node';
-}
-
-function containment(inner, outer) {
-  const ix = Math.max(0, Math.min(inner.x + inner.w, outer.x + outer.w) - Math.max(inner.x, outer.x));
-  const iy = Math.max(0, Math.min(inner.y + inner.h, outer.y + outer.h) - Math.max(inner.y, outer.y));
-  const a = inner.w * inner.h;
-  return a > 0 ? (ix * iy) / a : 0;
 }
 
 export function padNormalizedRect(rect, padFrac = 0.06, minPad = 0.02) {
@@ -92,7 +83,7 @@ export function planComplexCrops(analysis, width, height, { maxCrops = 10 } = {}
     if (r.rect.w * width < 120 || r.rect.h * height < 120) continue;
 
     // Prioritize containers marked complex, with >= 2 child regions, or with low-confidence children.
-    const children = regions.filter((c) => c !== r && c.rect && containment(c.rect, r.rect) >= 0.65);
+    const children = regions.filter((c) => c !== r && c.rect && containmentRatio(c.rect, r.rect) >= 0.65);
     const hasLowChild = children.some((c) => c.confidence === 'low');
     if (r.is_complex || r.isComplex || r.confidence === 'low' || children.length >= 2 || r.role === 'diagram') {
       candidates.push({ r, area, childCount: children.length });
@@ -109,7 +100,7 @@ export function planComplexCrops(analysis, width, height, { maxCrops = 10 } = {}
     if (dup) continue;
     // Skip a bigger container only if existing smaller crops already cover >= 80% of its area.
     const coveredBySmall = picked.reduce((acc, p) => {
-      if (containment(p.r.rect, cand.r.rect) >= 0.75) return acc + p.area;
+      if (containmentRatio(p.r.rect, cand.r.rect) >= 0.75) return acc + p.area;
       return acc;
     }, 0);
     if (coveredBySmall >= cand.area * 0.8) continue;
@@ -125,7 +116,7 @@ export function planComplexCrops(analysis, width, height, { maxCrops = 10 } = {}
 
     // Check if many uncovered nodes remain outside these semantic crops; if so, add a grid fallback instead.
     const uncovered = regions.filter(
-      (r) => r.rect && !crops.some((c) => containment(r.rect, c) >= 0.5)
+      (r) => r.rect && !crops.some((c) => containmentRatio(r.rect, c) >= 0.5)
     );
     const uncoveredComplex = uncovered.filter((r) => r.confidence === 'low').length;
     if (uncovered.length < 10 && uncoveredComplex < 3) {
@@ -133,7 +124,7 @@ export function planComplexCrops(analysis, width, height, { maxCrops = 10 } = {}
     }
     // If large complex areas remain outside semantic subregions, include cluster/tile crops for them up to cap.
     const extraGrid = planGrid(2, 2, 0.15).filter((tile) =>
-      uncovered.filter((r) => containment(r.rect, tile) >= 0.5).length >= 3
+      uncovered.filter((r) => containmentRatio(r.rect, tile) >= 0.5).length >= 3
     );
     const mergedTiles = [...crops, ...extraGrid].slice(0, maxCrops);
     return { mode: 'crops', tiles: mergedTiles };
@@ -156,18 +147,6 @@ export function mapRectFromTile(rect, tile) {
 const norm = (t) => String(t || '').toLowerCase().replace(/\s+/g, ' ').trim();
 const centre = (r) => ({ x: r.x + r.w / 2, y: r.y + r.h / 2 });
 
-function similarText(a, b) {
-  if (!a || !b) return false;
-  if (a === b) return true;
-  if ((a.length >= 3 && b.includes(a)) || (b.length >= 3 && a.includes(b))) return true;
-  const wa = new Set(a.split(' ').filter((w) => w.length >= 2));
-  const wb = new Set(b.split(' ').filter((w) => w.length >= 2));
-  if (!wa.size || !wb.size) return false;
-  let shared = 0;
-  for (const w of wa) if (wb.has(w)) shared++;
-  return shared / Math.min(wa.size, wb.size) >= 0.5;
-}
-
 function isDuplicate(a, b, textKey) {
   const ga = roleGroup(a);
   const gb = roleGroup(b);
@@ -184,12 +163,12 @@ function isDuplicate(a, b, textKey) {
     if (na && na === nb) {
       return (overlap > 0.4 && areaRatio < 2.2) || overlap > 0.72;
     }
-    return (overlap > 0.72 && areaRatio < 1.5 && similarText(na, nb)) || (overlap > 0.82 && areaRatio < 1.8 && similarText(na, nb));
+    return (overlap > 0.72 && areaRatio < 1.5 && similarLabelText(na, nb)) || (overlap > 0.82 && areaRatio < 1.8 && similarLabelText(na, nb));
   }
   if (na === nb) {
     if (overlap > 0.35) return true;
     if (textKey === 'label' && ga === 'container' && gb === 'container' && na) {
-      if (containment(a.rect, b.rect) >= 0.75 || containment(b.rect, a.rect) >= 0.75) return true;
+      if (containmentRatio(a.rect, b.rect) >= 0.75 || containmentRatio(b.rect, a.rect) >= 0.75) return true;
     }
     const ca = centre(a.rect);
     const cb = centre(b.rect);
@@ -200,21 +179,21 @@ function isDuplicate(a, b, textKey) {
     const cyA = (a.rect?.y || 0) + (a.rect?.h || 0) / 2;
     const cyB = (b.rect?.y || 0) + (b.rect?.h || 0) / 2;
     // Merge clipped tile/crop text fragments that sit on the same row inside the full line.
-    if (Math.abs(cyA - cyB) <= 0.015 && (containment(a.rect, b.rect) >= 0.85 || containment(b.rect, a.rect) >= 0.85) && similarText(na, nb)) {
+    if (Math.abs(cyA - cyB) <= 0.015 && (containmentRatio(a.rect, b.rect) >= 0.85 || containmentRatio(b.rect, a.rect) >= 0.85) && similarLabelText(na, nb)) {
       return true;
     }
   }
   if (textKey === 'label' && ga === 'container' && gb === 'container') {
-    if ((containment(a.rect, b.rect) >= 0.72 || containment(b.rect, a.rect) >= 0.72) && similarText(na, nb)) {
+    if ((containmentRatio(a.rect, b.rect) >= 0.72 || containmentRatio(b.rect, a.rect) >= 0.72) && similarLabelText(na, nb)) {
       return true;
     }
   }
   if (textKey === 'label' && ga === 'node' && gb === 'node') {
-    if ((containment(a.rect, b.rect) >= 0.85 || containment(b.rect, a.rect) >= 0.85) && similarText(na, nb)) return true;
-    if (overlap > 0.55 && similarText(na, nb) && areaRatio < 2.0) return true;
+    if ((containmentRatio(a.rect, b.rect) >= 0.85 || containmentRatio(b.rect, a.rect) >= 0.85) && similarLabelText(na, nb)) return true;
+    if (overlap > 0.55 && similarLabelText(na, nb) && areaRatio < 2.0) return true;
     if (overlap > 0.68 && areaRatio < 1.8) return true;
   }
-  return overlap > 0.78 && similarText(na, nb);
+  return overlap > 0.78 && similarLabelText(na, nb);
 }
 
 function isBetterItem(candidate, existing, textKey) {
@@ -222,24 +201,24 @@ function isBetterItem(candidate, existing, textKey) {
   if (candidate.clippedFromEdge && !existing.clippedFromEdge) return false;
   if (existing.confidence === 'low' && candidate.confidence !== 'low') return true;
   if (candidate.confidence === 'low' && existing.confidence !== 'low') return false;
-  if (textKey === 'label' && roleGroup(candidate) === 'container' && roleGroup(existing) === 'container' && similarText(norm(candidate[textKey]), norm(existing[textKey]))) {
+  if (textKey === 'label' && roleGroup(candidate) === 'container' && roleGroup(existing) === 'container' && similarLabelText(norm(candidate[textKey]), norm(existing[textKey]))) {
     const areaC = (candidate.rect?.w || 0) * (candidate.rect?.h || 0);
     const areaE = (existing.rect?.w || 0) * (existing.rect?.h || 0);
-    if (areaE > areaC * 1.25 && containment(candidate.rect, existing.rect) >= 0.72) return false;
-    if (areaC > areaE * 1.25 && containment(existing.rect, candidate.rect) >= 0.72) return true;
+    if (areaE > areaC * 1.25 && containmentRatio(candidate.rect, existing.rect) >= 0.72) return false;
+    if (areaC > areaE * 1.25 && containmentRatio(existing.rect, candidate.rect) >= 0.72) return true;
   }
   if (textKey === 'label' && roleGroup(candidate) === 'node' && roleGroup(existing) === 'node') {
     const areaC = (candidate.rect?.w || 0) * (candidate.rect?.h || 0);
     const areaE = (existing.rect?.w || 0) * (existing.rect?.h || 0);
     // Do not let a partial zoomed-crop sub-piece shrink an unclipped Stage 1 full-component box
-    if (areaE > areaC * 1.35 && containment(candidate.rect, existing.rect) >= 0.78 && similarText(norm(candidate[textKey]), norm(existing[textKey]))) {
+    if (areaE > areaC * 1.35 && containmentRatio(candidate.rect, existing.rect) >= 0.78 && similarLabelText(norm(candidate[textKey]), norm(existing[textKey]))) {
       return false;
     }
-    if (areaC > areaE * 1.35 && containment(existing.rect, candidate.rect) >= 0.78 && similarText(norm(candidate[textKey]), norm(existing[textKey]))) {
+    if (areaC > areaE * 1.35 && containmentRatio(existing.rect, candidate.rect) >= 0.78 && similarLabelText(norm(candidate[textKey]), norm(existing[textKey]))) {
       return true;
     }
   }
-  if (textKey === 'text' && (containment(candidate.rect, existing.rect) >= 0.85 || containment(existing.rect, candidate.rect) >= 0.85)) {
+  if (textKey === 'text' && (containmentRatio(candidate.rect, existing.rect) >= 0.85 || containmentRatio(existing.rect, candidate.rect) >= 0.85)) {
     const areaC = (candidate.rect?.w || 0) * (candidate.rect?.h || 0);
     const areaE = (existing.rect?.w || 0) * (existing.rect?.h || 0);
     if (areaE > areaC * 1.25 && norm(existing[textKey]).length >= norm(candidate[textKey]).length) return false;

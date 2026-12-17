@@ -1,5 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import mongoose from 'mongoose';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { env } from '../config/env.js';
 
 const store = {
   docs: [],
@@ -21,6 +25,13 @@ vi.mock('../models/Document.js', () => ({
         }),
       }),
     }),
+    findOne: async (filter) =>
+      store.docs.find((d) => d.ownerGuestId === filter.ownerGuestId && d.fileHash === filter.fileHash && d.status === filter.status) || null,
+    create: async (doc) => {
+      const created = { _id: new mongoose.Types.ObjectId(), ...doc, async save() { return this; } };
+      store.docs.push(created);
+      return created;
+    },
     findById: async (id) => store.docs.find((d) => String(d._id) === String(id)) || null,
     updateMany: async (filter, update) => {
       for (const d of store.docs) {
@@ -65,7 +76,10 @@ vi.mock('../models/User.js', () => ({
   },
 }));
 
-const { listDocuments, getFile } = await import('./documents.controller.js');
+vi.mock('../services/ingest/pipeline.js', () => ({ runPipeline: vi.fn() }));
+vi.mock('../services/ingest/imagePipeline.js', () => ({ runImagePipeline: vi.fn() }));
+
+const { listDocuments, getFile, createDocument } = await import('./documents.controller.js');
 const { register, login, hashPassword, verifyPassword } = await import('./auth.controller.js');
 
 describe('workspace library, file ownership, and optional account upgrade', () => {
@@ -137,5 +151,33 @@ describe('workspace library, file ownership, and optional account upgrade', () =
       loginRes
     );
     expect(loginRes.payload.user.name).toBe('Alex');
+  });
+
+  it('validates, hashes, and persists an uploaded PDF in createDocument', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'reai-upload-test-'));
+    env.STORAGE_DIR = tmpDir;
+    const tempUpload = path.join(tmpDir, 'temp.upload');
+    fs.copyFileSync(path.resolve(import.meta.dirname, '../../test/fixtures/figure.pdf'), tempUpload);
+
+    const res = {
+      statusCode: 200,
+      status(c) { this.statusCode = c; return this; },
+      json(p) { this.payload = p; },
+    };
+
+    try {
+      await createDocument(
+        {
+          guestId: 'g-upload',
+          file: { path: tempUpload, originalname: 'figure.pdf', size: fs.statSync(tempUpload).size },
+        },
+        res
+      );
+      expect(res.statusCode).toBe(202);
+      expect(res.payload.document.fileHash).toMatch(/^[a-f0-9]{64}$/);
+      expect(fs.existsSync(path.join(tmpDir, res.payload.document.storageKey))).toBe(true);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

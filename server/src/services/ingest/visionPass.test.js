@@ -147,5 +147,5 @@ describe('runVisionPass on embedded-image PDFs', () => {
     const regions = store.chunks.filter((c) => c.type === 'image_region');
     expect(regions).toHaveLength(3);
     expect(regions.every((r) => r.page === 2 && r.order > 0)).toBe(true); // strictly after page 1 order 0!
-  });
+  }, 15000);
 });

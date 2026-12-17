@@ -1,4 +1,5 @@
 import { cosineSimilarity } from '../llm/embeddings.js';
+import { containmentRatio, CONTAINER_ROLES } from '../vision/regions.js';
 
 /**
  * Everything that decides WHICH document text the model sees.
@@ -145,19 +146,12 @@ export function dedupeDiagramTextChunks(chunks = []) {
   }
   if (!byPageRegions.size) return chunks;
 
-  const containment = (inner, outer) => {
-    const ix = Math.max(0, Math.min(inner.x + inner.w, outer.x + outer.w) - Math.max(inner.x, outer.x));
-    const iy = Math.max(0, Math.min(inner.y + inner.h, outer.y + outer.h) - Math.max(inner.y, outer.y));
-    const area = inner.w * inner.h;
-    return area > 0 ? (ix * iy) / area : 0;
-  };
-
   return chunks.filter((c) => {
     if (c.type === 'image_region' || c.type === 'heading' || c.type === 'caption' || c.type === 'table') return true;
     if (!c.bbox || (c.text || '').length > 140) return true;
     const regions = byPageRegions.get(c.page);
     if (!regions?.length) return true;
-    return !regions.some((r) => containment(c.bbox, r.bbox) >= 0.8);
+    return !regions.some((r) => containmentRatio(c.bbox, r.bbox) >= 0.8);
   });
 }
 
@@ -170,8 +164,6 @@ function overlapArea(a, b) {
   const iy = Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
   return ix * iy;
 }
-
-const CONTAINER_ROLES = new Set(['container', 'stage', 'diagram', 'table']);
 
 /**
  * Chunks on `page` whose geometry intersects the user's selection rectangle,

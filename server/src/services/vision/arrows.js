@@ -8,9 +8,8 @@
 
 import { loadCanvas } from '../ingest/figures.js';
 import { shapeTypeToPolygon, refineArrowEdges } from './refine.js';
-import { boxToRect, iou } from './regions.js';
+import { boxToRect, clamp01, containmentRatio, EDGE_ROLES, iou } from './regions.js';
 
-const EDGE_ROLES = new Set(['edge', 'bus', 'control_signal']);
 const PASSIVE_ARROW_ROLES = new Set(['diagram', 'container', 'stage', 'table', 'legend', 'label']);
 const NON_RECT_SHAPES = new Set([
   'diamond', 'circle', 'oval', 'ellipse', 'pill', 'hexagon', 'parallelogram', 'cylinder', 'trapezoid', 'triangle', 'irregular',
@@ -86,10 +85,6 @@ export async function buildAnnotatedArrowImage(imageBuffer, nodes, { maxSide = 2
     return { buffer: canvas.toBuffer('image/jpeg', 90), mimeType: 'image/jpeg' };
   }
   return { buffer: buf, mimeType: 'image/png' };
-}
-
-function clamp01(n) {
-  return Math.max(0, Math.min(1, n));
 }
 
 function nearestPointOnRectBorder(pt, rect) {
@@ -215,14 +210,6 @@ function slicePolyline(poly, mStart, mEnd) {
     if (!prev || Math.hypot(p.x - prev.x, p.y - prev.y) > 0.002) dedup.push(p);
   }
   return dedup;
-}
-
-function containmentRatio(inner, outer) {
-  if (!inner || !outer) return 0;
-  const ix = Math.max(0, Math.min(inner.x + inner.w, outer.x + outer.w) - Math.max(inner.x, outer.x));
-  const iy = Math.max(0, Math.min(inner.y + inner.h, outer.y + outer.h) - Math.max(inner.y, outer.y));
-  const a = inner.w * inner.h;
-  return a > 0 ? (ix * iy) / a : 0;
 }
 
 function isDiagonalTwoPointLine(poly) {

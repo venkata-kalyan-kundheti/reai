@@ -19,12 +19,19 @@ app.use(
   })
 );
 
+const PRIVATE_LAN_ORIGIN_RE =
+  /^http:\/\/(10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})(:\d+)?$/;
+
+export function isAllowedOrigin(origin) {
+  if (!origin || origin === env.CLIENT_ORIGIN) return true;
+  if (/^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(origin)) return true;
+  return env.NODE_ENV !== 'production' && PRIVATE_LAN_ORIGIN_RE.test(origin);
+}
+
 app.use(
   cors({
     origin: (origin, callback) => {
-      if (!origin || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin) || origin === env.CLIENT_ORIGIN) {
-        return callback(null, true);
-      }
+      if (isAllowedOrigin(origin)) return callback(null, true);
       callback(new Error('Not allowed by CORS'));
     },
     credentials: true,

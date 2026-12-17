@@ -5,7 +5,7 @@ import { HttpError } from '../../utils/httpError.js';
 import { logger } from '../../utils/logger.js';
 import { resolveStoragePath, saveBuffer } from '../storage/index.js';
 import { getVisionProvider } from '../vision/index.js';
-import { normalizeRegions, regionToChunk } from '../vision/regions.js';
+import { normalizeRegions, regionToChunk, iou, containmentRatio, CONTAINER_ROLES, EDGE_ROLES } from '../vision/regions.js';
 import { classifyError, USER_MESSAGES } from '../llm/errors.js';
 import { normalizeImage, prepareHighResForVision, MAX_SIDE } from './imagePrep.js';
 import { planTiles, planGrid, planComplexCrops, mapRectFromTile, mergeTileResults, mergeStageWithCrops, namespaceRegionIds } from './imageTiles.js';
@@ -15,7 +15,6 @@ import { env, getVisionApiKeys } from '../../config/env.js';
 import { loadCanvas } from './figures.js';
 import { chunkId } from '../../utils/ids.js';
 import { mapLimit } from '../../utils/asyncLimit.js';
-import { iou } from '../vision/regions.js';
 import { indexDocumentEmbeddings } from '../llm/embeddings.js';
 
 /** Crop a normalized tile out of the image at crisp resolution (PNG for diagrams, JPEG for huge/photo crops). */
@@ -251,18 +250,14 @@ export async function runImagePipeline(documentId) {
     const regions = normalizeRegions(rawRegions, 1);
 
     // Drop duplicate text_blocks that sit completely inside non-container component boxes (or duplicate heading boxes)
-    const leafRegions = regions.filter((r) => !['diagram', 'container', 'stage', 'table', 'edge', 'bus', 'control_signal'].includes(r.role));
+    const leafRegions = regions.filter((r) => !CONTAINER_ROLES.has(r.role) && !EDGE_ROLES.has(r.role));
     const blocks = [...textBlocks]
       .sort((a, b) => a.rect.y - b.rect.y || a.rect.x - a.rect.x)
       .filter((b) => {
-        if (!b?.rect) return false;
-        const ba = b.rect.w * b.rect.h;
-        if (ba <= 0) return false;
+        if (!b?.rect || b.rect.w * b.rect.h <= 0) return false;
         return !leafRegions.some((r) => {
           if (b.type === 'heading' && r.role !== 'heading' && r.role !== 'caption') return false;
-          const ix = Math.max(0, Math.min(b.rect.x + b.rect.w, r.rect.x + r.rect.w) - Math.max(b.rect.x, r.rect.x));
-          const iy = Math.max(0, Math.min(b.rect.y + b.rect.h, r.rect.y + r.rect.h) - Math.max(b.rect.y, r.rect.y));
-          return (ix * iy) / ba >= 0.85;
+          return containmentRatio(b.rect, r.rect) >= 0.85;
         });
       });
 

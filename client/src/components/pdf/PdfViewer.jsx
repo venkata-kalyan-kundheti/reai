@@ -9,7 +9,7 @@ import { AlertTriangleIcon } from '../common/Icons.jsx';
 import { useViewStore } from '../../store/useViewStore.js';
 import { useDocStore } from '../../store/useDocStore.js';
 import { useScrollSync } from '../../hooks/useScrollSync.js';
-import { getDocumentPdfUrl } from '../../api/documents.js';
+import { fetchDocumentFile } from '../../api/documents.js';
 import { pxToNorm, findChunksInRect } from '../../lib/geometry.js';
 import { resolveSegmentForChunk } from '../../lib/segmentIndex.js';
 
@@ -49,18 +49,7 @@ export function PdfViewer({ onAskContext }) {
     setIsLoadingPdf(true);
     setPdfError(null);
     try {
-      const url = getDocumentPdfUrl(docId);
-      const res = await fetch(url, { credentials: 'include', signal });
-      if (!res.ok) {
-        let msg = `HTTP ${res.status}`;
-        try {
-          const json = await res.json();
-          msg = json?.error?.message || msg;
-        } catch {
-          // not json
-        }
-        throw new Error(msg);
-      }
+      const res = await fetchDocumentFile(docId, { signal });
       const buffer = await res.arrayBuffer();
       if (signal?.aborted) return;
       loadedDocRef.current = docId;

@@ -32,7 +32,7 @@ const documentSchema = new mongoose.Schema(
     pageCount: { type: Number, default: 0 },
     pages: [pageSchema],
     totalChars: { type: Number, default: 0 },
-    // Phase 5: diagram / figure analysis runs in the background AFTER the document is ready
+    // Diagram and figure extraction runs asynchronously in the background
     visionStatus: {
       type: String,
       enum: ['none', 'pending', 'running', 'done', 'skipped', 'failed'],

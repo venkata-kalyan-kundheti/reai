@@ -8,10 +8,3 @@ export const segmentSchema = z.object({
   sources: z.array(z.string().regex(SOURCE_ID_RE)).default([]),
 });
 
-export const storedSegmentSchema = segmentSchema.extend({
-  segmentId: z.string(),
-  order: z.number().int().min(0),
-  confidence: z.enum(['high', 'low']).default('high'),
-  confidenceReason: z.string().optional(),
-});
-

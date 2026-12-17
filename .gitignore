@@ -10,6 +10,7 @@ client/dist
 data/db
 dist
 data/
+.mongo/
 __pycache__/
 *.pyc
 *.log

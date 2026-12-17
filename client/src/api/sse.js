@@ -1,3 +1,5 @@
+import { getApiBase } from './http.js';
+
 /**
  * Subscribe to a generation's server-sent events.
  * Returns an unsubscribe function.
@@ -8,8 +10,7 @@
  */
 export function connectGenerationStream(generationId, handlers) {
   const { onMeta, onSegment, onProgress, onNotice, onDone, onError, onConnectionLost } = handlers;
-  const base = import.meta.env.VITE_API_URL || 'http://localhost:4000';
-  const es = new EventSource(`${base}/api/generations/${generationId}/stream`, { withCredentials: true });
+  const es = new EventSource(`${getApiBase()}/api/generations/${generationId}/stream`, { withCredentials: true });
 
   const on = (type, cb) =>
     es.addEventListener(type, (e) => {

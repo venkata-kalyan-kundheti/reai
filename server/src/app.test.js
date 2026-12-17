@@ -25,5 +25,15 @@ describe('App routes and middleware', () => {
     expect(res.body.error).toBeDefined();
     expect(res.body.error.code).toBe('NOT_FOUND');
   });
+
+  it('allows dev Vite LAN origins in CORS and blocks untrusted origins', async () => {
+    const lanRes = await request(app).get('/api/health').set('Origin', 'http://10.130.245.156:5173');
+    expect(lanRes.status).toBe(200);
+    expect(lanRes.headers['access-control-allow-origin']).toBe('http://10.130.245.156:5173');
+    expect(lanRes.headers['access-control-allow-credentials']).toBe('true');
+
+    const badRes = await request(app).get('/api/health').set('Origin', 'https://evil.example.com');
+    expect(badRes.status).toBe(500);
+  });
 });
 

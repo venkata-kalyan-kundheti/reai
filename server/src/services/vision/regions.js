@@ -1,11 +1,11 @@
 import { regionId } from '../../utils/ids.js';
 
-const clamp01 = (n) => Math.max(0, Math.min(1, n));
+export const clamp01 = (n) => Math.max(0, Math.min(1, n));
 const MAX_REGIONS_PER_PAGE = 250;
 const MIN_AREA = 0.00004; // allows small icons/ports on dense workflows while still dropping 2px noise dots
 const MAX_AREA = 0.92;
-const EDGE_ROLES = new Set(['edge', 'bus', 'control_signal']);
-const CONTAINER_ROLES = new Set(['container', 'stage', 'diagram', 'table']);
+export const EDGE_ROLES = new Set(['edge', 'bus', 'control_signal']);
+export const CONTAINER_ROLES = new Set(['container', 'stage', 'diagram', 'table']);
 
 /** Gemini boxes are [ymin, xmin, ymax, xmax] on a 0-1000 grid. -> normalized {x,y,w,h}. */
 export function boxToRect(box) {
@@ -47,7 +47,7 @@ function validRegionSize(rect, role, shapeType) {
 const key = (t) => String(t || '').toLowerCase().replace(/\s+/g, ' ').trim();
 const centre = (r) => ({ x: r.x + r.w / 2, y: r.y + r.h / 2 });
 
-function similarLabelText(a, b) {
+export function similarLabelText(a, b) {
   if (!a || !b) return false;
   if (a === b) return true;
   if ((a.length >= 3 && b.includes(a)) || (b.length >= 3 && a.includes(b))) return true;
@@ -60,7 +60,8 @@ function similarLabelText(a, b) {
 }
 
 /** Fraction of `inner` rect area covered by `outer` rect. */
-function containmentRatio(inner, outer) {
+export function containmentRatio(inner, outer) {
+  if (!inner || !outer) return 0;
   const ix = Math.max(0, Math.min(inner.x + inner.w, outer.x + outer.w) - Math.max(inner.x, outer.x));
   const iy = Math.max(0, Math.min(inner.y + inner.h, outer.y + outer.h) - Math.max(inner.y, outer.y));
   const innerArea = inner.w * inner.h;

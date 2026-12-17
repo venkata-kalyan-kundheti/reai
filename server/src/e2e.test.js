@@ -26,7 +26,7 @@ describe('End-to-End Ingestion and Generation Flow', () => {
   });
 
   it('uploads PDF document and receives 202 accepted', async () => {
-    const pdfPath = path.resolve('..', 'test_sample.pdf');
+    const pdfPath = path.resolve(import.meta.dirname, '../test/fixtures/test_sample.pdf');
     const res = await request(app)
       .post('/api/documents')
       .attach('file', pdfPath);

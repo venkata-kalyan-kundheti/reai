@@ -6,7 +6,7 @@ import { BackToWhereIWas } from '../common/BackToWhereIWas.jsx';
 import { Spinner } from '../common/Spinner.jsx';
 import { useViewStore } from '../../store/useViewStore.js';
 import { useDocStore } from '../../store/useDocStore.js';
-import { getDocumentPdfUrl } from '../../api/documents.js';
+import { fetchDocumentFile } from '../../api/documents.js';
 
 /**
  * Shows an uploaded image as a ONE-page document. It deliberately reuses the PDF viewer's scroll area,
@@ -26,8 +26,7 @@ export function ImageViewer({ onAskContext }) {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(getDocumentPdfUrl(docId), { credentials: 'include', signal });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const res = await fetchDocumentFile(docId, { signal });
       const blob = await res.blob();
       if (signal?.aborted) return;
       setSrc(URL.createObjectURL(blob));

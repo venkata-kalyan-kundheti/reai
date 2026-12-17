@@ -12,7 +12,7 @@
  */
 
 import { loadImage, createCanvas } from '@napi-rs/canvas';
-import { iou } from './regions.js';
+import { iou, containmentRatio, CONTAINER_ROLES } from './regions.js';
 
 const DIFF_THRESHOLD = 36; // how different from the background a pixel must be to count as ink
 const SOFT_DIFF_THRESHOLD = 14; // secondary pass for pastel/low-contrast workflow cards
@@ -971,33 +971,10 @@ function bridgeAxialDashGaps(mask, w, h, vertical, maxGap = 8) {
   return out;
 }
 
-const COMPOSITE_CONTAINER_ROLES = new Set(['diagram', 'table', 'container', 'stage']);
-
-function hasForegroundInkInRect(data, W, H, rect, bg) {
-  const x0 = Math.max(0, Math.floor(rect.x * W));
-  const y0 = Math.max(0, Math.floor(rect.y * H));
-  const x1 = Math.min(W - 1, Math.ceil((rect.x + rect.w) * W));
-  const y1 = Math.min(H - 1, Math.ceil((rect.y + rect.h) * H));
-  if (x1 <= x0 || y1 <= y0) return false;
-  let softInk = 0;
-  for (let y = y0; y <= y1; y++) {
-    for (let x = x0; x <= x1; x++) {
-      const i = (y * W + x) * 4;
-      if (data[i + 3] <= 40) continue;
-      const d = Math.max(Math.abs(data[i] - bg[0]), Math.abs(data[i + 1] - bg[1]), Math.abs(data[i + 2] - bg[2]));
-      if (d > SOFT_DIFF_THRESHOLD) {
-        softInk++;
-        if (softInk >= 8) return true;
-      }
-    }
-  }
-  return false;
-}
-
 function clearNodeInteriorsInWindow(mask, ww, wh, wx0, wy0, W, H, maskNodes, pad = 1) {
   if (!maskNodes?.length) return;
   for (const n of maskNodes) {
-    if (!n?.rect || COMPOSITE_CONTAINER_ROLES.has(n.role) || n.rect.w * n.rect.h >= 0.22) continue;
+    if (!n?.rect || CONTAINER_ROLES.has(n.role) || n.rect.w * n.rect.h >= 0.22) continue;
     const nx0 = Math.max(0, Math.floor(n.rect.x * W - wx0) - pad);
     const ny0 = Math.max(0, Math.floor(n.rect.y * H - wy0) - pad);
     const nx1 = Math.min(ww - 1, Math.ceil((n.rect.x + n.rect.w) * W - wx0) + pad);
@@ -1340,66 +1317,41 @@ function snapOrthogonalPolyToInk(data, W, H, poly, bg, fromRect, toRect, maxShif
     const isVert = Math.abs(a.x - b.x) < 0.008 && Math.abs(b.y - a.y) >= 0.04;
     if (!isHoriz && !isVert) continue;
 
-    if (isHoriz) {
-      const curY = Math.round(((a.y + b.y) / 2) * H);
-      const x0 = a.x * W;
-      const x1 = b.x * W;
-      const curCov = spanInkCoverage(data, W, H, bg, curY, x0, x1, true);
-      if (curCov >= 0.65) continue;
-      let bestY = curY;
-      let bestScore = -1;
-      let bestCov = curCov;
-      for (let dy = -maxShiftPx; dy <= maxShiftPx; dy += 2) {
-        const y = curY + dy;
-        if (y < 2 || y >= H - 2) continue;
-        const cov = spanInkCoverage(data, W, H, bg, y, x0, x1, true);
-        const score = cov - Math.abs(dy) * 0.003;
-        if (cov >= 0.65 && score > bestScore) {
-          bestScore = score;
-          bestY = y;
-          bestCov = cov;
-        }
+    const axisLen = isHoriz ? H : W;
+    const spanLen = isHoriz ? W : H;
+    const curFixed = Math.round(((isHoriz ? a.y + b.y : a.x + b.x) / 2) * axisLen);
+    const span0 = (isHoriz ? a.x : a.y) * spanLen;
+    const span1 = (isHoriz ? b.x : b.y) * spanLen;
+    const curCov = spanInkCoverage(data, W, H, bg, curFixed, span0, span1, isHoriz);
+    if (curCov >= 0.65) continue;
+
+    let bestFixed = curFixed;
+    let bestScore = -1;
+    let bestCov = curCov;
+    for (let delta = -maxShiftPx; delta <= maxShiftPx; delta += 2) {
+      const pos = curFixed + delta;
+      if (pos < 2 || pos >= axisLen - 2) continue;
+      const cov = spanInkCoverage(data, W, H, bg, pos, span0, span1, isHoriz);
+      const score = cov - Math.abs(delta) * 0.003;
+      if (cov >= 0.65 && score > bestScore) {
+        bestScore = score;
+        bestFixed = pos;
+        bestCov = cov;
       }
-      if (bestCov >= curCov + 0.3) {
-        const ny = bestY / H;
-        const candA = { x: a.x, y: ny };
-        const candB = { x: b.x, y: ny };
-        const okA = i > 0 || !fromRect || normDistToRect(candA, fromRect) <= 0.065;
-        const okB = i + 1 < n - 1 || !toRect || normDistToRect(candB, toRect) <= 0.065;
-        if (okA && okB) {
-          pts[i].y = ny;
-          pts[i + 1].y = ny;
-        }
-      }
-    } else {
-      const curX = Math.round(((a.x + b.x) / 2) * W);
-      const y0 = a.y * H;
-      const y1 = b.y * H;
-      const curCov = spanInkCoverage(data, W, H, bg, curX, y0, y1, false);
-      if (curCov >= 0.65) continue;
-      let bestX = curX;
-      let bestScore = -1;
-      let bestCov = curCov;
-      for (let dx = -maxShiftPx; dx <= maxShiftPx; dx += 2) {
-        const x = curX + dx;
-        if (x < 2 || x >= W - 2) continue;
-        const cov = spanInkCoverage(data, W, H, bg, x, y0, y1, false);
-        const score = cov - Math.abs(dx) * 0.003;
-        if (cov >= 0.65 && score > bestScore) {
-          bestScore = score;
-          bestX = x;
-          bestCov = cov;
-        }
-      }
-      if (bestCov >= curCov + 0.3) {
-        const nx = bestX / W;
-        const candA = { x: nx, y: a.y };
-        const candB = { x: nx, y: b.y };
-        const okA = i > 0 || !fromRect || normDistToRect(candA, fromRect) <= 0.065;
-        const okB = i + 1 < n - 1 || !toRect || normDistToRect(candB, toRect) <= 0.065;
-        if (okA && okB) {
-          pts[i].x = nx;
-          pts[i + 1].x = nx;
+    }
+    if (bestCov >= curCov + 0.3) {
+      const nextNorm = bestFixed / axisLen;
+      const candA = isHoriz ? { x: a.x, y: nextNorm } : { x: nextNorm, y: a.y };
+      const candB = isHoriz ? { x: b.x, y: nextNorm } : { x: nextNorm, y: b.y };
+      const okA = i > 0 || !fromRect || normDistToRect(candA, fromRect) <= 0.065;
+      const okB = i + 1 < n - 1 || !toRect || normDistToRect(candB, toRect) <= 0.065;
+      if (okA && okB) {
+        if (isHoriz) {
+          pts[i].y = nextNorm;
+          pts[i + 1].y = nextNorm;
+        } else {
+          pts[i].x = nextNorm;
+          pts[i + 1].x = nextNorm;
         }
       }
     }
@@ -1407,20 +1359,36 @@ function snapOrthogonalPolyToInk(data, W, H, poly, bg, fromRect, toRect, maxShif
   return pts;
 }
 
+function hasForegroundInkInRect(data, W, H, rect, bg) {
+  const x0 = Math.max(0, Math.floor(rect.x * W));
+  const y0 = Math.max(0, Math.floor(rect.y * H));
+  const x1 = Math.min(W - 1, Math.ceil((rect.x + rect.w) * W));
+  const y1 = Math.min(H - 1, Math.ceil((rect.y + rect.h) * H));
+  if (x1 <= x0 || y1 <= y0) return false;
+  let softInk = 0;
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
+      const i = (y * W + x) * 4;
+      if (data[i + 3] <= 40) continue;
+      const d = Math.max(Math.abs(data[i] - bg[0]), Math.abs(data[i + 1] - bg[1]), Math.abs(data[i + 2] - bg[2]));
+      if (d > SOFT_DIFF_THRESHOLD) {
+        softInk++;
+        if (softInk >= 8) return true;
+      }
+    }
+  }
+  return false;
+}
+
 function rectsOverlapOrContain(a, b) {
   if (!a || !b) return false;
-  if (iou(a, b) > 0.35) return true;
-  const ix = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x));
-  const iy = Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
-  const inter = ix * iy;
-  const minA = Math.min(a.w * a.h, b.w * b.h);
-  return minA > 0 && inter / minA >= 0.5;
+  return iou(a, b) > 0.35 || containmentRatio(a, b) >= 0.5 || containmentRatio(b, a) >= 0.5;
 }
 
 function getObstacleRects(nodes, fromRect, toRect) {
   const out = [];
   for (const n of nodes || []) {
-    if (!n?.rect || COMPOSITE_CONTAINER_ROLES.has(n.role) || n.rect.w * n.rect.h >= 0.22) continue;
+    if (!n?.rect || CONTAINER_ROLES.has(n.role) || n.rect.w * n.rect.h >= 0.22) continue;
     if (rectsOverlapOrContain(n.rect, fromRect) || rectsOverlapOrContain(n.rect, toRect)) continue;
     out.push(n.rect);
   }
@@ -1430,7 +1398,7 @@ function getObstacleRects(nodes, fromRect, toRect) {
 function getContainerRimRects(nodes, fromRect, toRect) {
   const out = [];
   for (const n of nodes || []) {
-    if (!n?.rect || !COMPOSITE_CONTAINER_ROLES.has(n.role) || n.rect.w * n.rect.h >= 0.78) continue;
+    if (!n?.rect || !CONTAINER_ROLES.has(n.role) || n.rect.w * n.rect.h >= 0.78) continue;
     if ((fromRect && iou(n.rect, fromRect) > 0.6) || (toRect && iou(n.rect, toRect) > 0.6)) continue;
     out.push(n.rect);
   }
@@ -1613,6 +1581,21 @@ function routeInkPath({ fullData, W, H, globalBg, startPt, endPt, fromRect, toRe
     [1, 1, 1.42], [-1, 1, 1.42], [-1, -1, 1.42], [1, -1, 1.42],
   ];
 
+  const visitRectBorderInk = (rect, fn) => {
+    const rx0 = Math.max(0, Math.floor((rect.x * W - step - wx0) / step));
+    const ry0 = Math.max(0, Math.floor((rect.y * H - step - wy0) / step));
+    const rx1 = Math.min(gw - 1, Math.ceil(((rect.x + rect.w) * W + step - wx0) / step));
+    const ry1 = Math.min(gh - 1, Math.ceil(((rect.y + rect.h) * H + step - wy0) / step));
+    for (let x = rx0; x <= rx1; x++) {
+      if (grid[ry0 * gw + x] === 1) fn(x, ry0);
+      if (grid[ry1 * gw + x] === 1) fn(x, ry1);
+    }
+    for (let y = ry0; y <= ry1; y++) {
+      if (grid[y * gw + rx0] === 1) fn(rx0, y);
+      if (grid[y * gw + rx1] === 1) fn(rx1, y);
+    }
+  };
+
   // Collect inked border perimeter cells when Stage 3 endpoints started inside node centers
   const isGoal = new Uint8Array(N);
   const markGoalCell = (gx, gy) => {
@@ -1622,18 +1605,7 @@ function routeInkPath({ fullData, W, H, globalBg, startPt, endPt, fromRect, toRe
   };
   for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) markGoalCell(eCell.x + dx, eCell.y + dy);
   if (toRect && normDistToRect(endPt, toRect) <= 0.002) {
-    const ex0 = Math.max(0, Math.floor((toRect.x * W - step - wx0) / step));
-    const ey0 = Math.max(0, Math.floor((toRect.y * H - step - wy0) / step));
-    const ex1 = Math.min(gw - 1, Math.ceil(((toRect.x + toRect.w) * W + step - wx0) / step));
-    const ey1 = Math.min(gh - 1, Math.ceil(((toRect.y + toRect.h) * H + step - wy0) / step));
-    for (let x = ex0; x <= ex1; x++) {
-      if (grid[ey0 * gw + x] === 1) markGoalCell(x, ey0);
-      if (grid[ey1 * gw + x] === 1) markGoalCell(x, ey1);
-    }
-    for (let y = ey0; y <= ey1; y++) {
-      if (grid[y * gw + ex0] === 1) markGoalCell(ex0, y);
-      if (grid[y * gw + ex1] === 1) markGoalCell(ex1, y);
-    }
+    visitRectBorderInk(toRect, markGoalCell);
   }
 
   const S = N * 8;
@@ -1693,18 +1665,7 @@ function routeInkPath({ fullData, W, H, globalBg, startPt, endPt, fromRect, toRe
 
   seedCell(sCell.x, sCell.y, 0);
   if (fromRect && normDistToRect(startPt, fromRect) <= 0.002) {
-    const fx0 = Math.max(0, Math.floor((fromRect.x * W - step - wx0) / step));
-    const fy0 = Math.max(0, Math.floor((fromRect.y * H - step - wy0) / step));
-    const fx1 = Math.min(gw - 1, Math.ceil(((fromRect.x + fromRect.w) * W + step - wx0) / step));
-    const fy1 = Math.min(gh - 1, Math.ceil(((fromRect.y + fromRect.h) * H + step - wy0) / step));
-    for (let x = fx0; x <= fx1; x++) {
-      if (grid[fy0 * gw + x] === 1) seedCell(x, fy0, 1);
-      if (grid[fy1 * gw + x] === 1) seedCell(x, fy1, 1);
-    }
-    for (let y = fy0; y <= fy1; y++) {
-      if (grid[y * gw + fx0] === 1) seedCell(fx0, y, 1);
-      if (grid[y * gw + fx1] === 1) seedCell(fx1, y, 1);
-    }
+    visitRectBorderInk(fromRect, (gx, gy) => seedCell(gx, gy, 1));
   }
 
   let goalState = -1;

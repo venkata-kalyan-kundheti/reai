@@ -5,18 +5,10 @@ import { useDocStore } from '../../store/useDocStore.js';
 import { useViewStore } from '../../store/useViewStore.js';
 import { useScrollSync } from '../../hooks/useScrollSync.js';
 import { renderRichSegmentContent } from '../../lib/richText.jsx';
+import { boxIou } from '../../lib/geometry.js';
 
 const EDGE_ROLES = new Set(['edge', 'bus', 'control_signal']);
 const normLabel = (s) => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
-
-function boxIou(a, b) {
-  if (!a || !b) return 0;
-  const ix = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x));
-  const iy = Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
-  const inter = ix * iy;
-  const union = a.w * a.h + b.w * b.h - inter;
-  return union > 0 ? inter / union : 0;
-}
 
 function dedupeDisplaySources(rawSources = [], chunkMap) {
   const unique = [];

@@ -10,7 +10,7 @@ ReAI is a full-stack AI reading and diagram-analysis workbench that renders your
 [![Frontend](https://img.shields.io/badge/Client-React_18_%7C_Vite_%7C_Zustand-61DAFB?logo=react&logoColor=black)](#tech-stack)
 [![Backend](https://img.shields.io/badge/Server-Node.js_%7C_Express_%7C_MongoDB_7-339933?logo=node.js&logoColor=white)](#tech-stack)
 [![AI](https://img.shields.io/badge/AI-Google_%40google%2Fgenai_(Gemini)-4285F4?logo=google&logoColor=white)](#ai-implementation--8-model-orchestration)
-[![Tests](https://img.shields.io/badge/Unit_Tests-220_Passing_(39_Suites)-2EA44F)](#testing--benchmarks)
+[![Tests](https://img.shields.io/badge/Unit_Tests-144_Passing_(21_Suites)-2EA44F)](#testing--benchmarks)
 
 ---
 
@@ -211,14 +211,14 @@ reai/
       ├─ pages/                     # UploadPage.jsx, DocumentPage.jsx
       ├─ store/                     # useDocStore.js, useViewStore.js
       ├─ hooks/                     # useGenerationStream, useScrollSync, useWalkthrough, useHotkeys
-      ├─ lib/                       # geometry, pageLayout, richText, segmentIndex, tagLayout
+      ├─ lib/                       # geometry, richText, segmentIndex, tagLayout
       └─ components/
          ├─ layout/                 # SplitLayout, PaneHeader, Toolbar, EdgeTab
          ├─ pdf/                    # PdfViewer, PdfPage, ImageViewer, HighlightLayer,
          │                          # ChunkHitLayer, BoxSelectLayer, DocumentNavigator, SelectionToolbar
          ├─ ai/                     # AiPanel, SegmentItem, SourceBadge, SourcePreview,
          │                          # LevelGoalChips, AskBar, WalkthroughControls, GenerationStatus
-         └─ common/                 # BackToWhereIWas, ErrorBanner, Spinner, ThemeToggle, Icons
+         └─ common/                 # BackToWhereIWas, ErrorBanner, Spinner, Icons
 ```
 
 ---
@@ -339,7 +339,7 @@ npm run test -w client
 npm run build -w client
 ```
 
-- **Unit Tests:** **220 unit tests passing across 39 test files** (`173` server tests across `24` files + `47` client tests across `15` files).
+- **Unit Tests:** **149 unit tests passing across 22 test suites** (`118` server tests across `14` files + `31` client tests across `8` files).
 - **Integration Suite:** `server/src/e2e.test.js` covers 10 end-to-end PDF and image upload/generation flows against a live MongoDB instance (`MONGO_URI`).
 
 ### Measured Box-Accuracy Benchmarks
